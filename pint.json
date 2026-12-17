@@ -1,0 +1,9 @@
+{
+    "preset": "laravel",
+    "exclude": [
+        "src/Modules/Notifications"
+    ],
+    "rules": {
+        "php_unit_method_casing": false
+    }
+}

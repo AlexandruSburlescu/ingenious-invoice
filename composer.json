@@ -6,6 +6,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.5",
+        "ext-intl": "*",
         "laravel/framework": "^13.0",
         "laravel/tinker": "^3.0"
     },
