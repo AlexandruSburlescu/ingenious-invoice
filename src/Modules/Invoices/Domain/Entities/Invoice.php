@@ -29,6 +29,17 @@ final class Invoice
         private StatusEnum $status,
         private readonly array $productLines,
     ) {
+        foreach ($productLines as $line) {
+            if (! $line instanceof ProductLine) {
+                throw InvalidInvoiceData::notAProductLine($line);
+            }
+        }
+
+        // Only a draft may be empty: an invoice can only leave draft with lines.
+        if ($status !== StatusEnum::Draft && $productLines === []) {
+            throw InvalidInvoiceData::inconsistentState("[{$status->value}] invoice [{$id}] has no product lines");
+        }
+
         // Fail at the boundary rather than on the first read.
         $this->totalPrice();
     }
@@ -48,7 +59,9 @@ final class Invoice
     }
 
     /**
-     * Rebuilds an invoice from storage. Not a business operation.
+     * Rebuilds an invoice from storage. Not a business operation, but the same
+     * invariants apply: corrupt or inconsistent rows fail loudly instead of
+     * turning into a half-valid invoice.
      *
      * @param  list<ProductLine>  $productLines
      */

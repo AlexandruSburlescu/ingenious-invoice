@@ -46,6 +46,21 @@ final class InvalidInvoiceData extends InvoiceDomainException
         return new self("{$field} must not exceed {$max}.");
     }
 
+    public static function nilId(): self
+    {
+        return new self('The nil UUID is not a valid identifier.');
+    }
+
+    public static function notAProductLine(mixed $value): self
+    {
+        return new self('Expected a ProductLine, got '.get_debug_type($value).'.');
+    }
+
+    public static function inconsistentState(string $reason): self
+    {
+        return new self("Inconsistent invoice state: {$reason}.");
+    }
+
     public static function totalOverflow(): self
     {
         return new self('Invoice total exceeds the supported range.');

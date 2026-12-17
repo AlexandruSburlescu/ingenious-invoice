@@ -195,6 +195,93 @@ final class InvoiceTest extends TestCase
         );
     }
 
+    // ---- guarding the aggregate ------------------------------------------
+
+    /**
+     * @param  list<mixed>  $lines
+     */
+    #[DataProvider('notProductLines')]
+    public function testOnlyProductLinesAreAccepted(array $lines): void
+    {
+        $this->expectException(InvalidInvoiceData::class);
+        $this->expectExceptionMessage('Expected a ProductLine');
+
+        Invoice::create(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), $lines);
+    }
+
+    /** @return iterable<string, array{list<mixed>}> */
+    public static function notProductLines(): iterable
+    {
+        yield 'array' => [[['name' => 'Widget', 'quantity' => 1, 'unit_price' => 1]]];
+        yield 'string' => [['Widget']];
+        yield 'null' => [[null]];
+        yield 'other object' => [[new \stdClass]];
+        yield 'mixed with a valid line' => [[ProductLine::create('Widget', 1, 1), 'oops']];
+    }
+
+    public function testAStoredTotalBeyondTheIntegerRangeFailsToLoad(): void
+    {
+        $max = ProductLine::create('Max', Quantity::MAX, UnitPrice::MAX);
+
+        $this->expectException(InvalidInvoiceData::class);
+
+        Invoice::reconstitute(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), StatusEnum::Draft, [$max, $max, $max]);
+    }
+
+    #[DataProvider('nonDraftStatuses')]
+    public function testANonDraftInvoiceWithoutLinesFailsToLoad(StatusEnum $status): void
+    {
+        $this->expectException(InvalidInvoiceData::class);
+        $this->expectExceptionMessage('has no product lines');
+
+        Invoice::reconstitute(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), $status, []);
+    }
+
+    /** @return iterable<string, array{StatusEnum}> */
+    public static function nonDraftStatuses(): iterable
+    {
+        yield 'sending' => [StatusEnum::Sending];
+        yield 'sent-to-client' => [StatusEnum::SentToClient];
+    }
+
+    public function testAnEmptyDraftLoadsFine(): void
+    {
+        $invoice = Invoice::reconstitute(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), StatusEnum::Draft, []);
+
+        self::assertSame(StatusEnum::Draft, $invoice->status());
+    }
+
+    public function testChangingTheReturnedLinesDoesNotChangeTheInvoice(): void
+    {
+        $invoice = InvoiceMother::draft([['A', 1, 100]]);
+
+        $lines = $invoice->productLines();
+        $lines[] = ProductLine::create('Injected', 1, 1_000_000);
+        unset($lines[0]);
+
+        self::assertCount(1, $invoice->productLines());
+        self::assertSame('A', $invoice->productLines()[0]->name);
+        self::assertSame(100, $invoice->totalPrice());
+    }
+
+    public function testNotReadyToSendErrorNamesTheInvoice(): void
+    {
+        $invoice = InvoiceMother::empty();
+
+        $this->expectException(InvoiceNotReadyToSend::class);
+        $this->expectExceptionMessage((string) $invoice->id());
+
+        $invoice->markSending();
+    }
+
+    public function testCustomerDetailsAreExposedAsGiven(): void
+    {
+        $invoice = InvoiceMother::draft();
+
+        self::assertSame('Jane Doe', $invoice->customerName()->value);
+        self::assertSame('jane@example.com', $invoice->customerEmail()->value);
+    }
+
     public function testTransitionErrorNamesBothStatuses(): void
     {
         $this->expectExceptionMessageMatches('/from \[sent-to-client\] to \[sending\]/');

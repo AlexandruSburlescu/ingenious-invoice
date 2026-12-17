@@ -53,6 +53,15 @@ final class ValueObjectsTest extends TestCase
         ProductLineId::fromString($value);
     }
 
+    public function testProductLineIdGeneratesUniqueValidUuids(): void
+    {
+        $a = ProductLineId::generate();
+        $b = ProductLineId::generate();
+
+        self::assertTrue(Uuid::isValid($a->value));
+        self::assertNotSame($a->value, $b->value);
+    }
+
     public function testProductLineIdIsNormalisedToLowercase(): void
     {
         self::assertSame(
@@ -68,6 +77,7 @@ final class ValueObjectsTest extends TestCase
         yield 'garbage' => ['not-a-uuid'];
         yield 'too short' => ['9b2f6e1a-0c4d-4e5f-8a9b'];
         yield 'injection attempt' => ["1' OR '1'='1"];
+        yield 'nil uuid' => ['00000000-0000-0000-0000-000000000000'];
     }
 
     public function testCustomerNameIsTrimmed(): void
@@ -89,6 +99,14 @@ final class ValueObjectsTest extends TestCase
         yield 'empty' => [''];
         yield 'whitespace only' => ["  \t\n "];
         yield 'too long' => [str_repeat('a', CustomerName::MAX_LENGTH + 1)];
+        yield 'too long in multibyte characters' => [str_repeat('ș', CustomerName::MAX_LENGTH + 1)];
+    }
+
+    public function testCustomerNameAcceptsExactlyMaxLength(): void
+    {
+        $name = str_repeat('a', CustomerName::MAX_LENGTH);
+
+        self::assertSame($name, (new CustomerName($name))->value);
     }
 
     public function testCustomerNameAcceptsMaxLengthCountedInCharactersNotBytes(): void
@@ -101,6 +119,43 @@ final class ValueObjectsTest extends TestCase
     public function testCustomerEmailAcceptsValidAddressAndTrimsIt(): void
     {
         self::assertSame('jane@example.com', (new CustomerEmail(' jane@example.com '))->value);
+    }
+
+    #[DataProvider('validEmails')]
+    public function testCustomerEmailAcceptsRealWorldAddressesAsTyped(string $email): void
+    {
+        self::assertSame($email, (new CustomerEmail($email))->value);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function validEmails(): iterable
+    {
+        yield 'plain' => ['jane@example.com'];
+        yield 'plus addressing' => ['jane+invoices@example.com'];
+        yield 'dots and hyphens' => ['jane.doe@mail.my-company.co.uk'];
+        yield 'uppercase kept as typed' => ['Jane.Doe@Example.COM'];
+        yield 'unicode local part' => ['jöhn@example.com'];
+        yield 'unicode domain' => ['jane@exämple.ro'];
+        yield 'romanian diacritics' => ['ștefan@țară.ro'];
+        yield 'punycode domain' => ['jane@xn--exmple-cua.ro'];
+    }
+
+    public function testCustomerEmailAcceptsTheRfcMaximumOf254Characters(): void
+    {
+        $email = str_repeat('a', 64).'@'.str_repeat('b', 63).'.'.str_repeat('c', 63).'.'.str_repeat('d', 57).'.com';
+        self::assertSame(254, strlen($email));
+
+        self::assertSame($email, (new CustomerEmail($email))->value);
+    }
+
+    public function testCustomerEmailRejects255Characters(): void
+    {
+        $email = str_repeat('a', 64).'@'.str_repeat('b', 63).'.'.str_repeat('c', 63).'.'.str_repeat('d', 58).'.com';
+        self::assertSame(255, strlen($email));
+
+        $this->expectException(InvalidInvoiceData::class);
+
+        new CustomerEmail($email);
     }
 
     #[DataProvider('invalidEmails')]
@@ -119,6 +174,10 @@ final class ValueObjectsTest extends TestCase
         yield 'no domain' => ['jane@'];
         yield 'spaces inside' => ['ja ne@example.com'];
         yield 'too long' => [str_repeat('a', 250).'@example.com'];
+        yield 'two ats' => ['jane@doe@example.com'];
+        yield 'leading at' => ['@example.com'];
+        yield 'trailing dot in domain' => ['jane@example.'];
+        yield 'invalid unicode domain' => ['jane@exa mple.ro'];
     }
 
     #[DataProvider('validAmounts')]

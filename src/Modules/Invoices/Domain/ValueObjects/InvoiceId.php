@@ -28,6 +28,10 @@ final readonly class InvoiceId implements Stringable
             throw InvalidInvoiceData::invalidId($value);
         }
 
+        if (Uuid::fromString($value)->equals(Uuid::fromString(Uuid::NIL))) {
+            throw InvalidInvoiceData::nilId();
+        }
+
         return new self(strtolower($value));
     }
 
