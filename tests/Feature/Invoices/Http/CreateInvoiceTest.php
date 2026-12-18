@@ -156,6 +156,7 @@ final class CreateInvoiceTest extends InvoiceFeatureTestCase
         yield 'name not a string' => [['customer_name' => ['x']], 'customer_name'];
         yield 'name too long' => [['customer_name' => str_repeat('a', 256)], 'customer_name'];
         yield 'missing email' => [['customer_email' => null], 'customer_email'];
+        yield 'email not a string' => [['customer_email' => ['jane@example.com']], 'customer_email'];
         yield 'invalid email' => [['customer_email' => 'not-an-email'], 'customer_email'];
         yield 'email too long' => [['customer_email' => str_repeat('a', 250).'@example.com'], 'customer_email'];
         yield 'lines not an array' => [['product_lines' => 'widget'], 'product_lines'];

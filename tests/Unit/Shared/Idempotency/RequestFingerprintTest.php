@@ -62,6 +62,14 @@ final class RequestFingerprintTest extends TestCase
         yield 'other path' => [['POST', '/api/other', '{"customer_name":"Jane","product_lines":[{"name":"A"},{"name":"B"}],"qty":2}']];
     }
 
+    public function testANonJsonBodyIsComparedByteForByte(): void
+    {
+        $a = $this->request('POST', '/api/x', 'name=Jane&qty=2');
+
+        self::assertSame(RequestFingerprint::hash($a), RequestFingerprint::hash($this->request('POST', '/api/x', 'name=Jane&qty=2')));
+        self::assertNotSame(RequestFingerprint::hash($a), RequestFingerprint::hash($this->request('POST', '/api/x', 'qty=2&name=Jane')));
+    }
+
     #[DataProvider('keys')]
     public function testKeyValidation(string $key, bool $valid): void
     {

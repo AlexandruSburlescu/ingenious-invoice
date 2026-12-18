@@ -178,6 +178,7 @@ final class ValueObjectsTest extends TestCase
         yield 'leading at' => ['@example.com'];
         yield 'trailing dot in domain' => ['jane@example.'];
         yield 'invalid unicode domain' => ['jane@exa mple.ro'];
+        yield 'unicode label too long for DNS' => ['jane@'.str_repeat('ä', 64).'.ro'];
     }
 
     #[DataProvider('validAmounts')]
