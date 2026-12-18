@@ -24,7 +24,7 @@ final readonly class NotificationFacadeInvoiceNotifier implements InvoiceNotifie
         $lines = array_map(
             static fn (ProductLine $line): string => sprintf(
                 '- %s: %d x %d = %d',
-                $line->name,
+                self::singleLine($line->name),
                 $line->quantity->value,
                 $line->unitPrice->value,
                 $line->totalUnitPrice(),
@@ -37,7 +37,7 @@ final readonly class NotificationFacadeInvoiceNotifier implements InvoiceNotifie
             toEmail: $invoice->customerEmail()->value,
             subject: "Invoice {$invoice->id()}",
             message: implode("\n", [
-                "Dear {$invoice->customerName()->value},",
+                'Dear '.self::singleLine($invoice->customerName()->value).',',
                 '',
                 'Please find your invoice below.',
                 '',
@@ -46,5 +46,13 @@ final readonly class NotificationFacadeInvoiceNotifier implements InvoiceNotifie
                 "Total: {$invoice->totalPrice()}",
             ]),
         ));
+    }
+
+    /**
+     * Names are free text: a line break inside one would break the email's layout.
+     */
+    private static function singleLine(string $text): string
+    {
+        return (string) preg_replace('/\s+/u', ' ', $text);
     }
 }

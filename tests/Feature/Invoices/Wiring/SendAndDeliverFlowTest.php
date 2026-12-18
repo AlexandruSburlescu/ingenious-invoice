@@ -4,15 +4,22 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Invoices\Wiring;
 
+use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
 use LogicException;
 use Modules\Invoices\Application\Commands\SendInvoiceCommand;
 use Modules\Invoices\Application\Commands\SendInvoiceHandler;
+use Modules\Invoices\Application\Views\InvoiceView;
 use Modules\Invoices\Domain\Entities\Invoice;
 use Modules\Invoices\Domain\Enums\StatusEnum;
+use Modules\Invoices\Domain\Exceptions\InvalidStatusTransition;
 use Modules\Invoices\Domain\Repositories\InvoiceRepositoryInterface;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
+use Modules\Notifications\Api\Events\WebhookDeliveredEvent;
+use Modules\Notifications\Infrastructure\Drivers\DriverInterface;
+use Ramsey\Uuid\Uuid;
 use Tests\Support\Invoices\InvoiceMother;
+use Tests\Support\Invoices\SpyNotificationDriver;
 use Tests\TestCase;
 
 /**
@@ -36,6 +43,19 @@ final class SendAndDeliverFlowTest extends TestCase
         return $invoice;
     }
 
+    private function spyDriver(): SpyNotificationDriver
+    {
+        $driver = new SpyNotificationDriver;
+        $this->app->instance(DriverInterface::class, $driver);
+
+        return $driver;
+    }
+
+    private function send(Invoice $invoice): InvoiceView
+    {
+        return $this->app->make(SendInvoiceHandler::class)->handle(new SendInvoiceCommand($invoice->id()->value));
+    }
+
     private function statusOf(Invoice $invoice): StatusEnum
     {
         return $this->invoices->find($invoice->id())->status();
@@ -56,6 +76,65 @@ final class SendAndDeliverFlowTest extends TestCase
         $this->webhook($invoice->id()->value)->assertNoContent();
 
         self::assertSame(StatusEnum::SentToClient, $this->statusOf($invoice));
+    }
+
+    public function testTheInvoiceReachesTheRealNotificationsFacadeAndDriver(): void
+    {
+        $driver = $this->spyDriver();
+        $invoice = $this->stored(InvoiceMother::draft([['Widget', 2, 1500]]));
+
+        $this->send($invoice);
+
+        self::assertCount(1, $driver->sent);
+        self::assertSame($invoice->id()->value, $driver->sent[0]['reference']);
+        self::assertSame('jane@example.com', $driver->sent[0]['toEmail']);
+        self::assertSame("Invoice {$invoice->id()}", $driver->sent[0]['subject']);
+        self::assertStringContainsString('Total: 3000', $driver->sent[0]['message']);
+    }
+
+    public function testAProviderThatConfirmsDuringTheSendStillEndsInSentToClient(): void
+    {
+        $driver = $this->spyDriver();
+        $driver->afterSend = fn (string $reference) => $this->app['events']->dispatch(
+            new WebhookDeliveredEvent(Uuid::fromString($reference)),
+        );
+        $invoice = $this->stored(InvoiceMother::draft());
+
+        $view = $this->send($invoice);
+
+        self::assertSame('sent-to-client', $view->status);
+        self::assertSame(StatusEnum::SentToClient, $this->statusOf($invoice));
+    }
+
+    public function testSendingTwiceThroughTheRealWiringEmailsOnce(): void
+    {
+        $driver = $this->spyDriver();
+        $invoice = $this->stored(InvoiceMother::draft());
+        $this->send($invoice);
+
+        try {
+            $this->send($invoice);
+            self::fail('Expected InvalidStatusTransition.');
+        } catch (InvalidStatusTransition) {
+            self::assertCount(1, $driver->sent);
+        }
+    }
+
+    public function testWebhookOutcomesAreLoggedAtTheRightLevel(): void
+    {
+        $draft = $this->stored(InvoiceMother::draft());
+        Log::spy();
+
+        $this->webhook($draft->id()->value)->assertNoContent();
+        $this->webhook(InvoiceId::generate()->value)->assertNoContent();
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            static fn (string $message, array $context): bool => $context['invoice_id'] === $draft->id()->value
+                && $context['outcome'] === 'not-sending',
+        );
+        Log::shouldHaveReceived('info')->once()->withArgs(
+            static fn (string $message, array $context): bool => $context['outcome'] === 'unknown-invoice',
+        );
     }
 
     public function testDuplicateWebhooksAreAcknowledged(): void

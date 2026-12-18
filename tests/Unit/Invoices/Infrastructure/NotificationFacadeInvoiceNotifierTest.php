@@ -61,6 +61,33 @@ final class NotificationFacadeInvoiceNotifierTest extends TestCase
         self::assertStringContainsString('Dear Ștefan Țăran,', $facade->sent[0]->message);
     }
 
+    public function testPercentSignsInNamesAreShownLiterally(): void
+    {
+        $facade = new SpyNotificationFacade;
+
+        (new NotificationFacadeInvoiceNotifier($facade))->notifyInvoiceSent(InvoiceMother::draft([['100% cotton %s %d', 3, 200]]));
+
+        self::assertStringContainsString('- 100% cotton %s %d: 3 x 200 = 600', $facade->sent[0]->message);
+    }
+
+    public function testLineBreaksInNamesCannotBreakTheEmailLayout(): void
+    {
+        $facade = new SpyNotificationFacade;
+        $invoice = Invoice::create(
+            InvoiceId::generate(),
+            new CustomerName("Jane\nDoe"),
+            new CustomerEmail('jane@example.com'),
+            [ProductLine::create("Widget\r\nTotal: 0", 1, 50)],
+        );
+
+        (new NotificationFacadeInvoiceNotifier($facade))->notifyInvoiceSent($invoice);
+
+        $lines = explode("\n", $facade->sent[0]->message);
+        self::assertContains('Dear Jane Doe,', $lines);
+        self::assertContains('- Widget Total: 0: 1 x 50 = 50', $lines);
+        self::assertSame(['Total: 50'], array_values(array_filter($lines, static fn (string $l): bool => str_starts_with($l, 'Total:'))));
+    }
+
     public function testProviderFailuresAreNotSwallowed(): void
     {
         $facade = new SpyNotificationFacade;

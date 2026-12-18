@@ -35,6 +35,24 @@ final class ModuleBoundariesTest extends TestCase
         self::assertEqualsCanonicalizing(self::ALLOWED_USERS, array_keys($this->notificationsReferences()));
     }
 
+    public function testTheNotificationsModuleKnowsNothingAboutInvoices(): void
+    {
+        $root = realpath(__DIR__.'/../../../../src/Modules/Notifications');
+        self::assertNotFalse($root);
+        $checked = 0;
+
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, RecursiveDirectoryIterator::SKIP_DOTS)) as $file) {
+            if ($file->getExtension() !== 'php') {
+                continue;
+            }
+
+            $checked++;
+            self::assertStringNotContainsString('Modules\\Invoices', (string) file_get_contents($file->getPathname()), "{$file->getFilename()} depends on Invoices");
+        }
+
+        self::assertGreaterThan(5, $checked);
+    }
+
     /**
      * @return array<string, list<string>> file (relative to the module) => Notifications class names it mentions
      */

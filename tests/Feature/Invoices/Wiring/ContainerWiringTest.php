@@ -42,6 +42,20 @@ final class ContainerWiringTest extends TestCase
     }
 
     /**
+     * @param  class-string  $port
+     */
+    #[DataProvider('ports')]
+    public function testEachPortIsFreshPerRequestOrJob(string $port): void
+    {
+        $first = $this->app->make($port);
+        self::assertSame($first, $this->app->make($port), 'Shared within one request.');
+
+        $this->app->forgetScopedInstances(); // what Laravel does between requests / queued jobs
+
+        self::assertNotSame($first, $this->app->make($port), 'Fresh in the next one.');
+    }
+
+    /**
      * @param  class-string  $handler
      */
     #[DataProvider('handlers')]
