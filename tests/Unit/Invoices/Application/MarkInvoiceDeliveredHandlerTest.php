@@ -9,6 +9,7 @@ use Modules\Invoices\Application\Commands\MarkInvoiceDeliveredCommand;
 use Modules\Invoices\Application\Commands\MarkInvoiceDeliveredHandler;
 use Modules\Invoices\Domain\Enums\StatusEnum;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Support\Invoices\InvoiceMother;
 
@@ -29,6 +30,11 @@ final class MarkInvoiceDeliveredHandlerTest extends HandlerTestCase
         self::assertSame(StatusEnum::SentToClient, $this->invoices->find($invoice->id())->status());
         self::assertSame([$invoice->id()->value], $this->invoices->lockedIds);
         self::assertSame(['info'], $this->logger->levels());
+        self::assertSame(
+            ['invoice_id' => $invoice->id()->value, 'outcome' => 'marked-sent-to-client'],
+            $this->logger->records[0]['context'],
+        );
+        self::assertSame(1, $this->transactions->started);
     }
 
     public function testReplayedConfirmationsAreIdempotent(): void
@@ -65,6 +71,24 @@ final class MarkInvoiceDeliveredHandlerTest extends HandlerTestCase
         self::assertSame(DeliveryOutcome::UnknownInvoice, $this->deliver(InvoiceId::generate()->value));
         self::assertSame(0, $this->invoices->saves);
         self::assertSame(['info'], $this->logger->levels());
+    }
+
+    #[DataProvider('referencesWeNeverIssued')]
+    public function testAReferenceWeCouldNeverHaveIssuedIsAcknowledgedNotThrown(string $reference): void
+    {
+        // Their webhook route accepts any UUID-shaped string, including the nil UUID.
+        // Throwing here would mean a 500 and a provider retrying forever.
+        self::assertSame(DeliveryOutcome::UnknownInvoice, $this->deliver($reference));
+        self::assertSame(0, $this->transactions->started);
+        self::assertSame(['info'], $this->logger->levels());
+        self::assertSame($reference, $this->logger->records[0]['context']['invoice_id']);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function referencesWeNeverIssued(): iterable
+    {
+        yield 'nil uuid' => ['00000000-0000-0000-0000-000000000000'];
+        yield 'not a uuid' => ['not-a-uuid'];
     }
 
     public function testUppercaseReferenceFindsTheInvoice(): void

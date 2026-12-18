@@ -58,6 +58,6 @@ final readonly class SendInvoiceHandler
         $this->logger->info('Invoice handed over for delivery.', ['invoice_id' => $id->value]);
 
         // Re-read: a synchronous delivery webhook may already have moved it on.
-        return InvoiceView::fromInvoice($this->invoices->find($id) ?? $invoice);
+        return InvoiceView::fromInvoice($this->invoices->find($id) ?? throw InvoiceNotFound::withId($id));
     }
 }

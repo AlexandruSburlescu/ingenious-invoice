@@ -50,7 +50,8 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         self::assertSame($invoice->id()->value, $view->id);
         self::assertSame(StatusEnum::Sending, $this->statusOf($invoice));
         self::assertSame([$invoice->id()->value], $this->notifier->sent);
-        self::assertTrue($this->logger->hasLevel('info'));
+        self::assertSame(['info'], $this->logger->levels());
+        self::assertSame($invoice->id()->value, $this->logger->records[0]['context']['invoice_id']);
     }
 
     public function testStatusIsCommittedBeforeTheNotifierIsCalled(): void
@@ -175,6 +176,32 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         } catch (InvalidStatusTransition) {
             self::assertCount(1, $this->notifier->sent);
         }
+    }
+
+    public function testFailingToSaveTheStatusEmailsNobodyAndChangesNothing(): void
+    {
+        $invoice = $this->stored(InvoiceMother::draft());
+        $this->invoices->failNextSaveWith = new RuntimeException('disk full');
+
+        try {
+            $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+            self::fail('Expected the save failure to propagate.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('disk full', $exception->getMessage());
+            self::assertSame([], $this->notifier->sent);
+            self::assertSame(StatusEnum::Draft, $this->statusOf($invoice));
+            self::assertSame(1, $this->transactions->rolledBack);
+        }
+    }
+
+    public function testInvoiceRemovedWhileSendingIsReportedNotHidden(): void
+    {
+        $invoice = $this->stored(InvoiceMother::draft());
+        $this->notifier->beforeOutcome(fn (Invoice $i) => $this->invoices->forget($i->id()));
+
+        $this->expectException(InvoiceNotFound::class);
+
+        $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
     }
 
     public function testDatabaseFailureWhileMarkingSendingEmailsNobody(): void

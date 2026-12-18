@@ -6,6 +6,7 @@ namespace Modules\Invoices\Application\Commands;
 
 use Modules\Invoices\Application\Ports\TransactionManagerInterface;
 use Modules\Invoices\Domain\Enums\StatusEnum;
+use Modules\Invoices\Domain\Exceptions\InvalidInvoiceData;
 use Modules\Invoices\Domain\Repositories\InvoiceRepositoryInterface;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
 use Psr\Log\LoggerInterface;
@@ -28,7 +29,17 @@ final readonly class MarkInvoiceDeliveredHandler
 
     public function handle(MarkInvoiceDeliveredCommand $command): DeliveryOutcome
     {
-        $id = InvoiceId::fromString($command->invoiceId);
+        try {
+            $id = InvoiceId::fromString($command->invoiceId);
+        } catch (InvalidInvoiceData) {
+            // Not an id we could ever have issued (e.g. the nil UUID). Retrying cannot help.
+            $this->logger->info('Delivery confirmation with an invalid invoice reference ignored.', [
+                'invoice_id' => $command->invoiceId,
+                'outcome' => DeliveryOutcome::UnknownInvoice->value,
+            ]);
+
+            return DeliveryOutcome::UnknownInvoice;
+        }
 
         $outcome = $this->transactions->transactional(function () use ($id): DeliveryOutcome {
             $invoice = $this->invoices->findForUpdate($id);
