@@ -12,7 +12,7 @@ Route::prefix('invoices')
     ->name('invoices.')
     ->controller(InvoiceController::class)
     ->group(static function () use ($invoiceId): void {
-        Route::post('/', 'store')->name('store');
+        Route::post('/', 'store')->middleware('idempotent')->name('store');
         Route::get('/{invoice}', 'show')->where('invoice', $invoiceId)->name('show');
-        Route::post('/{invoice}/send', 'send')->where('invoice', $invoiceId)->name('send');
+        Route::post('/{invoice}/send', 'send')->where('invoice', $invoiceId)->middleware('idempotent')->name('send');
     });
