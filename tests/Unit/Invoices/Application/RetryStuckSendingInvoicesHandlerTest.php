@@ -69,6 +69,26 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
         self::assertSame([], $this->notifier->sent);
     }
 
+    public function testExactlyFifteenMinutesIsNotYetDueButOneSecondLaterIs(): void
+    {
+        $invoice = InvoiceMother::sending($this->clock->now()->modify('-15 minutes'));
+        $this->invoices->save($invoice);
+
+        self::assertSame(0, $this->retry()->retried, 'At exactly 15:00 the attempt still has time to be confirmed.');
+
+        $this->clock->advance('+1 second');
+        self::assertSame(1, $this->retry()->retried);
+    }
+
+    public function testEachRetryIsClaimedUnderTheRowLock(): void
+    {
+        $stuck = $this->sendingSince(16);
+
+        $this->retry();
+
+        self::assertSame([$stuck->id()->value], $this->invoices->lockedIds);
+    }
+
     public function testIgnoresDraftsAndDeliveredInvoices(): void
     {
         $this->invoices->save(InvoiceMother::draft());
@@ -190,6 +210,51 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
         self::assertSame(StatusEnum::Draft, $this->reloaded($invoice)->status());
         self::assertSame(0, $this->reloaded($invoice)->sendAttempts());
         self::assertTrue($this->logger->hasLevel('critical'));
+    }
+
+    public function testTheLastAttemptGetsItsFullFifteenMinutesBeforeGivingUp(): void
+    {
+        // Attempt 5 of 5 went out 5 minutes ago: it must be left alone, not abandoned yet.
+        $invoice = InvoiceMother::sending($this->clock->now()->modify('-1 hour'));
+        while ($invoice->hasSendAttemptsLeft()) {
+            $invoice->recordSendAttempt($this->clock->now()->modify('-5 minutes'));
+        }
+        $this->invoices->save($invoice);
+
+        $report = $this->retry();
+
+        self::assertEquals(new RetryReport, $report);
+        self::assertSame(StatusEnum::Sending, $this->reloaded($invoice)->status());
+
+        $this->clock->advance('+10 minutes +1 second');
+        self::assertSame(1, $this->retry()->abandoned);
+    }
+
+    public function testALateConfirmationAfterGivingUpIsIgnoredWithAWarning(): void
+    {
+        $invoice = $this->sendingSince(16);
+        $this->notifier->failWith(new RuntimeException('down'));
+        for ($run = 0; $run < 5; $run++) {
+            $this->retry();
+            $this->clock->advance('+15 minutes +1 second');
+        }
+        $this->logger->records = [];
+
+        $this->deliver($invoice); // the provider finally delivered one of the attempts
+
+        self::assertSame(StatusEnum::Draft, $this->reloaded($invoice)->status());
+        self::assertSame(['warning'], $this->logger->levels());
+    }
+
+    public function testAConfirmationArrivingDuringTheRetryCompletesIt(): void
+    {
+        $stuck = $this->sendingSince(16);
+        $this->notifier->beforeOutcome(fn (Invoice $i) => $this->deliver($i));
+
+        $report = $this->retry();
+
+        self::assertSame(1, $report->retried);
+        self::assertSame(StatusEnum::SentToClient, $this->reloaded($stuck)->status());
     }
 
     public function testAnAbandonedInvoiceCanBeSentAgainByAHuman(): void

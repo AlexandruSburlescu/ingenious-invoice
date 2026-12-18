@@ -43,10 +43,13 @@ final class InvoiceServiceProvider extends ServiceProvider
             $this->commands([RetryStuckSendingInvoicesConsoleCommand::class]);
         }
 
-        // Every 5 minutes; each invoice is retried 15 minutes after its last attempt.
+        // Each invoice is retried 15 minutes after its last attempt, giving a slow
+        // provider or webhook that long to confirm. Running every minute keeps the
+        // real delay at 15-16 minutes (every 5 would make it 15-20); the check is
+        // one indexed query, and the per-invoice claim prevents double sends.
         $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
             $schedule->command('invoices:retry-stuck-sending')
-                ->everyFiveMinutes()
+                ->everyMinute()
                 ->withoutOverlapping()
                 ->onOneServer();
         });

@@ -98,14 +98,14 @@ final class SendFailureAndRetryTest extends InvoiceFeatureTestCase
         $this->artisan('invoices:retry-stuck-sending', ['--limit' => -1])->assertExitCode(2);
     }
 
-    public function testRunsEveryFiveMinutesWithoutOverlapping(): void
+    public function testRunsEveryMinuteWithoutOverlapping(): void
     {
         $events = collect($this->app->make(Schedule::class)->events())
             ->filter(static fn ($event): bool => str_contains((string) $event->command, 'invoices:retry-stuck-sending'))
             ->values();
 
         self::assertCount(1, $events);
-        self::assertSame('*/5 * * * *', $events[0]->expression);
+        self::assertSame('* * * * *', $events[0]->expression, 'Every minute: retries land 15-16 minutes after the last attempt.');
         self::assertTrue($events[0]->withoutOverlapping);
         self::assertTrue($events[0]->onOneServer);
     }
