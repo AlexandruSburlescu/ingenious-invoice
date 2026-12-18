@@ -44,15 +44,18 @@ final readonly class InvoiceController
     }
 
     /**
-     * 202: the email is handed over; delivery is confirmed later by webhook.
+     * 202: a send was started; delivery is confirmed later by webhook (and retried if needed).
+     * 200: a send had already started, so nothing new happened (idempotent repeat).
      */
     public function send(string $invoice, SendInvoiceHandler $handler): JsonResponse
     {
-        return $this->respond(
-            fn (): JsonResponse => (new InvoiceResource($handler->handle(new SendInvoiceCommand($invoice))))
+        return $this->respond(function () use ($invoice, $handler): JsonResponse {
+            $result = $handler->handle(new SendInvoiceCommand($invoice));
+
+            return (new InvoiceResource($result->invoice))
                 ->response()
-                ->setStatusCode(Response::HTTP_ACCEPTED),
-        );
+                ->setStatusCode($result->newlySent ? Response::HTTP_ACCEPTED : Response::HTTP_OK);
+        });
     }
 
     /**

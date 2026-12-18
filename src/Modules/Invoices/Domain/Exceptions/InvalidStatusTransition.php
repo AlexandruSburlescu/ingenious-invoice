@@ -15,4 +15,9 @@ final class InvalidStatusTransition extends InvoiceDomainException
             "Invoice [{$id}] cannot move from [{$from->value}] to [{$to->value}].",
         );
     }
+
+    public static function attemptsLeft(InvoiceId $id, int $used, int $max): self
+    {
+        return new self("Invoice [{$id}] still has send attempts left ({$used} of {$max} used).");
+    }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Invoices\Persistence;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Support\Facades\DB;
 use Modules\Invoices\Domain\Entities\Invoice;
 use Modules\Invoices\Domain\Entities\ProductLine;
@@ -110,6 +112,47 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         yield 'sent-to-client' => [InvoiceMother::sentToClient(), StatusEnum::SentToClient];
     }
 
+    public function testSendAttemptsRoundTrip(): void
+    {
+        $invoice = InvoiceMother::sending(InvoiceMother::at('2026-05-05 10:00:00'));
+        $invoice->recordSendAttempt(InvoiceMother::at('2026-05-05 10:15:00'));
+        $this->repository->save($invoice);
+
+        $loaded = $this->repository->find($invoice->id());
+
+        self::assertSame(2, $loaded->sendAttempts());
+        self::assertEquals(InvoiceMother::at('2026-05-05 10:15:00'), $loaded->lastSendAttemptAt());
+        $this->assertDatabaseHas('invoices', [
+            'id' => $invoice->id()->value, 'send_attempts' => 2, 'last_send_attempt_at' => '2026-05-05 10:15:00',
+        ]);
+    }
+
+    public function testAttemptTimesAreStoredInUtcWhateverTheirTimezone(): void
+    {
+        $invoice = InvoiceMother::sending(new DateTimeImmutable('2026-05-05 13:00:00', new DateTimeZone('Europe/Bucharest')));
+        $this->repository->save($invoice);
+
+        $this->assertDatabaseHas('invoices', ['id' => $invoice->id()->value, 'last_send_attempt_at' => '2026-05-05 10:00:00']);
+        self::assertEquals(InvoiceMother::at('2026-05-05 10:00:00'), $this->repository->find($invoice->id())->lastSendAttemptAt());
+    }
+
+    public function testFindsOnlyInvoicesStuckInSendingOldestFirst(): void
+    {
+        $old = InvoiceMother::sending(InvoiceMother::at('2026-01-01 09:00:00'));
+        $older = InvoiceMother::sending(InvoiceMother::at('2026-01-01 08:00:00'));
+        $recent = InvoiceMother::sending(InvoiceMother::at('2026-01-01 11:59:00'));
+        $exactlyAtCutoff = InvoiceMother::sending(InvoiceMother::at('2026-01-01 11:00:00'));
+
+        foreach ([$old, $older, $recent, $exactlyAtCutoff, InvoiceMother::draft(), InvoiceMother::sentToClient()] as $invoice) {
+            $this->repository->save($invoice);
+        }
+
+        $ids = $this->repository->findIdsStuckInSending(InvoiceMother::at('2026-01-01 11:00:00'), 10);
+
+        self::assertSame([$older->id()->value, $old->id()->value], array_map(static fn (InvoiceId $id): string => $id->value, $ids));
+        self::assertCount(1, $this->repository->findIdsStuckInSending(InvoiceMother::at('2026-01-01 11:00:00'), 1));
+    }
+
     public function testStatusIsStoredAsTheReadmeValue(): void
     {
         $invoice = InvoiceMother::sentToClient();
@@ -134,7 +177,7 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         $this->repository->save($invoice);
         $lineIds = $this->lineIdsInDatabase($invoice);
 
-        $invoice->markSending();
+        $invoice->markSending(InvoiceMother::at());
         $this->repository->save($invoice);
         $this->repository->save($invoice);
 
@@ -148,7 +191,7 @@ final class EloquentInvoiceRepositoryTest extends TestCase
     {
         $invoice = InvoiceMother::draft();
         $this->repository->save($invoice);
-        $invoice->markSending();
+        $invoice->markSending(InvoiceMother::at());
 
         $lineWrites = 0;
         DB::listen(static function ($query) use (&$lineWrites): void {
@@ -235,7 +278,7 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         $lineBefore = DB::table('invoice_product_lines')->where('invoice_id', $invoice->id()->value)->orderBy('position')->first();
 
         $this->travel(5)->minutes();
-        $invoice->markSending();
+        $invoice->markSending(InvoiceMother::at());
         $this->repository->save($invoice);
 
         $after = DB::table('invoices')->where('id', $invoice->id()->value)->first();
@@ -272,7 +315,7 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         $this->repository->save($a);
         $this->repository->save($b);
 
-        $a->markSending();
+        $a->markSending(InvoiceMother::at());
         $this->repository->save($a);
 
         self::assertCount(2, $this->repository->find($b->id())->productLines());

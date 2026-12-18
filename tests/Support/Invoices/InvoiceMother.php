@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Support\Invoices;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Modules\Invoices\Domain\Entities\Invoice;
 use Modules\Invoices\Domain\Entities\ProductLine;
 use Modules\Invoices\Domain\ValueObjects\CustomerEmail;
@@ -35,10 +37,16 @@ final class InvoiceMother
         return self::draft([]);
     }
 
-    public static function sending(): Invoice
+    /** A fixed moment, so tests never depend on the real clock. */
+    public static function at(string $time = '2026-01-01 12:00:00'): DateTimeImmutable
+    {
+        return new DateTimeImmutable($time, new DateTimeZone('UTC'));
+    }
+
+    public static function sending(?DateTimeImmutable $at = null): Invoice
     {
         $invoice = self::draft();
-        $invoice->markSending();
+        $invoice->markSending($at ?? self::at());
 
         return $invoice;
     }

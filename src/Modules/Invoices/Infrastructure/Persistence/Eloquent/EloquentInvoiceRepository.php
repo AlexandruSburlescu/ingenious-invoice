@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Modules\Invoices\Infrastructure\Persistence\Eloquent;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Modules\Invoices\Domain\Entities\Invoice;
@@ -61,10 +63,25 @@ final readonly class EloquentInvoiceRepository implements InvoiceRepositoryInter
                 'customer_name' => $invoice->customerName()->value,
                 'customer_email' => $invoice->customerEmail()->value,
                 'status' => $invoice->status()->value,
+                'send_attempts' => $invoice->sendAttempts(),
+                'last_send_attempt_at' => $invoice->lastSendAttemptAt()?->setTimezone(new DateTimeZone('UTC')),
             ])->save();
 
             $this->syncProductLines($invoice);
         });
+    }
+
+    public function findIdsStuckInSending(DateTimeImmutable $lastAttemptBefore, int $limit): array
+    {
+        return $this->invoices()
+            ->where('status', StatusEnum::Sending->value)
+            ->where('last_send_attempt_at', '<', $lastAttemptBefore->setTimezone(new DateTimeZone('UTC')))
+            ->orderBy('last_send_attempt_at')
+            ->limit($limit)
+            ->pluck('id')
+            ->map(static fn (string $id): InvoiceId => InvoiceId::fromString($id))
+            ->values()
+            ->all();
     }
 
     /**
@@ -119,6 +136,8 @@ final readonly class EloquentInvoiceRepository implements InvoiceRepositoryInter
                 ))
                 ->values()
                 ->all(),
+            $model->send_attempts,
+            $model->last_send_attempt_at?->toDateTimeImmutable(),
         );
     }
 }
