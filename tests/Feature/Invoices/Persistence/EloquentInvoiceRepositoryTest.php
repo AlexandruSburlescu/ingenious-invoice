@@ -14,6 +14,7 @@ use Modules\Invoices\Domain\ValueObjects\CustomerName;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
 use Modules\Invoices\Infrastructure\Persistence\Eloquent\EloquentInvoiceRepository;
 use Modules\Invoices\Infrastructure\Persistence\Eloquent\ProductLineModel;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Support\Invoices\InvoiceMother;
 use Tests\TestCase;
@@ -93,6 +94,22 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         ));
     }
 
+    #[DataProvider('invoicesInEveryStatus')]
+    public function testEveryStatusRoundTrips(Invoice $invoice, StatusEnum $expected): void
+    {
+        $this->repository->save($invoice);
+
+        self::assertSame($expected, $this->repository->find($invoice->id())->status());
+    }
+
+    /** @return iterable<string, array{Invoice, StatusEnum}> */
+    public static function invoicesInEveryStatus(): iterable
+    {
+        yield 'draft' => [InvoiceMother::draft(), StatusEnum::Draft];
+        yield 'sending' => [InvoiceMother::sending(), StatusEnum::Sending];
+        yield 'sent-to-client' => [InvoiceMother::sentToClient(), StatusEnum::SentToClient];
+    }
+
     public function testStatusIsStoredAsTheReadmeValue(): void
     {
         $invoice = InvoiceMother::sentToClient();
@@ -161,6 +178,74 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         $this->assertDatabaseCount('invoice_product_lines', 1);
     }
 
+    public function testANewLineIsAddedToAnExistingInvoice(): void
+    {
+        $invoice = InvoiceMother::draft([['A', 1, 1], ['B', 1, 1]]);
+        $this->repository->save($invoice);
+        $originalIds = $this->lineIdsInDatabase($invoice);
+
+        $this->repository->save(Invoice::reconstitute(
+            $invoice->id(), $invoice->customerName(), $invoice->customerEmail(), $invoice->status(),
+            [...$invoice->productLines(), ProductLine::create('C', 1, 1)],
+        ));
+
+        $loaded = $this->repository->find($invoice->id());
+        self::assertSame(['A', 'B', 'C'], array_map(static fn (ProductLine $l): string => $l->name, $loaded->productLines()));
+        self::assertSame($originalIds, array_slice($this->lineIdsInDatabase($invoice), 0, 2));
+    }
+
+    public function testRemovingAMiddleLineKeepsTheOthersInOrderAndRenumbersThem(): void
+    {
+        $invoice = InvoiceMother::draft([['A', 1, 1], ['B', 1, 1], ['C', 1, 1]]);
+        $this->repository->save($invoice);
+        [$a, , $c] = $invoice->productLines();
+
+        $this->repository->save(Invoice::reconstitute(
+            $invoice->id(), $invoice->customerName(), $invoice->customerEmail(), $invoice->status(), [$a, $c],
+        ));
+
+        self::assertSame(['A', 'C'], array_map(static fn (ProductLine $l): string => $l->name, $this->repository->find($invoice->id())->productLines()));
+        self::assertSame([0, 1], DB::table('invoice_product_lines')->where('invoice_id', $invoice->id()->value)->orderBy('position')->pluck('position')->map(static fn ($p): int => (int) $p)->all());
+    }
+
+    public function testAnOuterTransactionThatFailsUndoesTheSave(): void
+    {
+        // save() opens its own (inner) transaction; the outer failure must still win.
+        $invoice = InvoiceMother::draft();
+
+        try {
+            DB::transaction(function () use ($invoice): void {
+                $this->repository->save($invoice);
+
+                throw new RuntimeException('Failure after the save.');
+            });
+            self::fail('Expected the exception to propagate.');
+        } catch (RuntimeException) {
+            self::assertNull($this->repository->find($invoice->id()));
+            $this->assertDatabaseCount('invoices', 0);
+            $this->assertDatabaseCount('invoice_product_lines', 0);
+        }
+    }
+
+    public function testAStatusChangeRefreshesUpdatedAtButNotCreatedAt(): void
+    {
+        $invoice = InvoiceMother::draft();
+        $this->repository->save($invoice);
+        $before = DB::table('invoices')->where('id', $invoice->id()->value)->first();
+        $lineBefore = DB::table('invoice_product_lines')->where('invoice_id', $invoice->id()->value)->orderBy('position')->first();
+
+        $this->travel(5)->minutes();
+        $invoice->markSending();
+        $this->repository->save($invoice);
+
+        $after = DB::table('invoices')->where('id', $invoice->id()->value)->first();
+        $lineAfter = DB::table('invoice_product_lines')->where('invoice_id', $invoice->id()->value)->orderBy('position')->first();
+        self::assertNotNull($before->created_at);
+        self::assertSame($before->created_at, $after->created_at);
+        self::assertNotSame($before->updated_at, $after->updated_at);
+        self::assertSame($lineBefore->updated_at, $lineAfter->updated_at, 'Unchanged lines must not be rewritten.');
+    }
+
     public function testSavingIsAllOrNothing(): void
     {
         $invoice = InvoiceMother::draft([['A', 1, 1], ['B', 1, 1]]);
@@ -224,17 +309,6 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         $this->repository->find($invoice->id());
     }
 
-    public function testANonPositiveQuantityInTheDatabaseFailsToLoad(): void
-    {
-        $invoice = InvoiceMother::draft();
-        $this->repository->save($invoice);
-        DB::table('invoice_product_lines')->where('invoice_id', $invoice->id()->value)->update(['quantity' => 0]);
-
-        $this->expectException(InvalidInvoiceData::class);
-
-        $this->repository->find($invoice->id());
-    }
-
     public function testASendingInvoiceWithoutLinesInTheDatabaseFailsToLoad(): void
     {
         $invoice = InvoiceMother::sending();
@@ -244,6 +318,31 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         $this->expectException(InvalidInvoiceData::class);
 
         $this->repository->find($invoice->id());
+    }
+
+    #[DataProvider('corruptRows')]
+    public function testCorruptRowsFailToLoad(string $table, string $column, string|int $value): void
+    {
+        $invoice = InvoiceMother::draft([['Widget', 1, 100]]);
+        $this->repository->save($invoice);
+        DB::table($table)
+            ->where($table === 'invoices' ? 'id' : 'invoice_id', $invoice->id()->value)
+            ->update([$column => $value]);
+
+        $this->expectException(InvalidInvoiceData::class);
+
+        $this->repository->find($invoice->id());
+    }
+
+    /** @return iterable<string, array{string, string, string|int}> */
+    public static function corruptRows(): iterable
+    {
+        yield 'invalid customer email' => ['invoices', 'customer_email', 'not-an-email'];
+        yield 'blank customer name' => ['invoices', 'customer_name', '   '];
+        yield 'blank line name' => ['invoice_product_lines', 'name', ' '];
+        yield 'zero quantity' => ['invoice_product_lines', 'quantity', 0];
+        yield 'negative unit price' => ['invoice_product_lines', 'unit_price', -5];
+        yield 'line id not a uuid' => ['invoice_product_lines', 'id', 'not-a-uuid'];
     }
 
     /** @return list<array{string, string, int, int}> */
