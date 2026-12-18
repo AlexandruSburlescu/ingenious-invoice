@@ -17,7 +17,7 @@ final class IdempotencyMigrationTest extends TestCase
     private function row(string $scope, string $key): array
     {
         return [
-            'scope' => $scope, 'key' => $key, 'request_hash' => str_repeat('a', 64), 'status' => 'in_progress',
+            'scope' => $scope, 'key_hash' => hash('sha256', $key), 'request_hash' => str_repeat('a', 64), 'status' => 'in_progress',
             'locked_at' => now(), 'expires_at' => now()->addDay(),
         ];
     }

@@ -9,7 +9,8 @@ use JsonException;
 
 /**
  * Identifies "the same request" for idempotency: method, path and body.
- * JSON bodies are canonicalised, so key order and whitespace don't count as a change.
+ * JSON bodies are canonicalised, so key order and whitespace don't count as a change,
+ * and an empty body, {} and [] all mean "no input".
  */
 final class RequestFingerprint
 {
@@ -33,6 +34,11 @@ final class RequestFingerprint
             $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             return $body; // not JSON: compare byte for byte
+        }
+
+        // "", {} and [] all mean "no input".
+        if ($decoded === []) {
+            return '';
         }
 
         return json_encode(self::sortKeys($decoded), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);

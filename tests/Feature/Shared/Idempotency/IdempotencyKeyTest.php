@@ -150,18 +150,21 @@ final class IdempotencyKeyTest extends InvoiceFeatureTestCase
 
     // ---- concurrency & crashes ----------------------------------------------
 
-    private function startedElsewhere(int $secondsAgo): void
+    /**
+     * @param  array<string, mixed>|null  $body
+     */
+    private function startedElsewhere(int $secondsAgo, ?array $body = null, int $expiresInHours = 24): void
     {
-        $request = Request::create('/api/invoices', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode($this->payload(), JSON_THROW_ON_ERROR));
+        $request = Request::create('/api/invoices', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode($body ?? $this->payload(), JSON_THROW_ON_ERROR));
         $now = CarbonImmutable::now('UTC');
 
         DB::table('idempotency_keys')->insert([
             'scope' => RequestFingerprint::scope($request),
-            'key' => self::KEY,
+            'key_hash' => IdempotencyKeyStore::hashKey(self::KEY),
             'request_hash' => RequestFingerprint::hash($request),
             'status' => 'in_progress',
             'locked_at' => $now->subSeconds($secondsAgo),
-            'expires_at' => $now->addHours(24),
+            'expires_at' => $now->addHours($expiresInHours),
             'created_at' => $now,
             'updated_at' => $now,
         ]);
@@ -184,7 +187,23 @@ final class IdempotencyKeyTest extends InvoiceFeatureTestCase
 
         $this->postWithKey('/api/invoices', $this->payload())->assertCreated()->assertHeaderMissing('Idempotent-Replayed');
 
-        $this->assertDatabaseHas('idempotency_keys', ['key' => self::KEY, 'status' => 'completed']);
+        $this->assertDatabaseHas('idempotency_keys', ['key_hash' => IdempotencyKeyStore::hashKey(self::KEY), 'status' => 'completed']);
+    }
+
+    public function testACrashedKeyCannotBeTakenOverByADifferentRequest(): void
+    {
+        $this->startedElsewhere(secondsAgo: 120, body: $this->payload(['customer_name' => 'Original']));
+
+        $this->postWithKey('/api/invoices', $this->payload())->assertUnprocessable();
+
+        $this->assertDatabaseCount('invoices', 0);
+    }
+
+    public function testAKeyThatExpiredWhileInProgressIsTreatedAsNew(): void
+    {
+        $this->startedElsewhere(secondsAgo: 5, expiresInHours: 0);
+
+        $this->postWithKey('/api/invoices', $this->payload())->assertCreated()->assertHeaderMissing('Idempotent-Replayed');
     }
 
     // ---- expiry --------------------------------------------------------------
@@ -209,13 +228,63 @@ final class IdempotencyKeyTest extends InvoiceFeatureTestCase
 
         $this->artisan('idempotency:prune')->expectsOutputToContain('Pruned 1')->assertSuccessful();
 
-        self::assertSame(['fresh'], DB::table('idempotency_keys')->pluck('key')->all());
+        self::assertSame([IdempotencyKeyStore::hashKey('fresh')], DB::table('idempotency_keys')->pluck('key_hash')->all());
 
         $events = collect($this->app->make(Schedule::class)->events())
             ->filter(static fn ($e): bool => str_contains((string) $e->command, 'idempotency:prune'))
             ->values();
         self::assertCount(1, $events);
         self::assertSame('0 0 * * *', $events[0]->expression);
+    }
+
+    // ---- the key itself -------------------------------------------------------
+
+    public function testKeysAreCaseSensitive(): void
+    {
+        $this->postWithKey('/api/invoices', $this->payload(), 'retry-abc')->assertCreated();
+        $this->postWithKey('/api/invoices', $this->payload(), 'RETRY-ABC')->assertCreated()->assertHeaderMissing('Idempotent-Replayed');
+
+        $this->assertDatabaseCount('invoices', 2);
+    }
+
+    public function testOnlyAHashOfTheKeyIsStored(): void
+    {
+        // Hashing is what makes keys case-sensitive on MySQL too, whose default collation ignores case.
+        $this->postWithKey('/api/invoices', $this->payload(), 'Secret-Looking-Key')->assertCreated();
+
+        self::assertSame(
+            [hash('sha256', 'Secret-Looking-Key')],
+            DB::table('idempotency_keys')->pluck('key_hash')->all(),
+        );
+    }
+
+    public function testTheHeaderNameIsCaseInsensitive(): void
+    {
+        $this->postJson('/api/invoices', $this->payload(), ['idempotency-key' => self::KEY])->assertCreated();
+        $this->postJson('/api/invoices', $this->payload(), ['IDEMPOTENCY-KEY' => self::KEY])
+            ->assertCreated()
+            ->assertHeader('Idempotent-Replayed', 'true');
+
+        $this->assertDatabaseCount('invoices', 1);
+    }
+
+    public function testASendRetriedWithAnEmptyJsonObjectStillReplays(): void
+    {
+        $id = $this->createInvoice();
+
+        $this->call('POST', "/api/invoices/{$id}/send", [], [], [], ['HTTP_ACCEPT' => 'application/json', 'HTTP_IDEMPOTENCY_KEY' => self::KEY], '')
+            ->assertAccepted();
+        $this->postWithKey("/api/invoices/{$id}/send", [])->assertAccepted()->assertHeader('Idempotent-Replayed', 'true');
+    }
+
+    public function testReadsIgnoreTheHeader(): void
+    {
+        $id = $this->createInvoice();
+
+        $this->getJson("/api/invoices/{$id}", ['Idempotency-Key' => self::KEY])->assertOk();
+        $this->getJson("/api/invoices/{$id}", ['Idempotency-Key' => ''])->assertOk();
+
+        $this->assertDatabaseCount('idempotency_keys', 0);
     }
 
     // ---- malformed keys -------------------------------------------------------

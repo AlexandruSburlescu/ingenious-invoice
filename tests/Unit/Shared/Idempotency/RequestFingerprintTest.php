@@ -31,6 +31,16 @@ final class RequestFingerprintTest extends TestCase
         self::assertSame(RequestFingerprint::hash($a), RequestFingerprint::hash($b));
     }
 
+    public function testAnEmptyBodyAnEmptyObjectAndAnEmptyListAreTheSameRequest(): void
+    {
+        $hashes = array_map(
+            fn (string $body): string => RequestFingerprint::hash($this->request('POST', '/api/invoices/x/send', $body)),
+            ['', '{}', '[]', " { } \n"],
+        );
+
+        self::assertCount(1, array_unique($hashes));
+    }
+
     /**
      * @param  array{string, string, string}  $other
      */

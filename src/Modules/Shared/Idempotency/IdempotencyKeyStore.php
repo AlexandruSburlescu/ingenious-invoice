@@ -12,7 +12,7 @@ use JsonException;
 /**
  * Database-backed store of idempotency keys.
  *
- * Who owns a key is decided by the unique (scope, key) index: two simultaneous
+ * Who owns a key is decided by the unique (scope, key_hash) index: two simultaneous
  * requests cannot both insert it, so exactly one runs.
  */
 final readonly class IdempotencyKeyStore
@@ -37,7 +37,7 @@ final readonly class IdempotencyKeyStore
         return $this->connection->transaction(function () use ($scope, $key, $requestHash, $now): array {
             $inserted = $this->table()->insertOrIgnore([
                 'scope' => $scope,
-                'key' => $key,
+                'key_hash' => self::hashKey($key),
                 'request_hash' => $requestHash,
                 'status' => 'in_progress',
                 'locked_at' => $now,
@@ -50,11 +50,11 @@ final readonly class IdempotencyKeyStore
                 return [Claim::Acquired, null];
             }
 
-            $row = $this->table()->where('scope', $scope)->where('key', $key)->lockForUpdate()->first();
+            $row = $this->table()->where('scope', $scope)->where('key_hash', self::hashKey($key))->lockForUpdate()->first();
 
             if ($row === null || CarbonImmutable::parse($row->expires_at, 'UTC')->lessThanOrEqualTo($now)) {
                 // Expired (or deleted in between): treat the key as never seen.
-                $this->table()->where('scope', $scope)->where('key', $key)->delete();
+                $this->table()->where('scope', $scope)->where('key_hash', self::hashKey($key))->delete();
 
                 return $this->claim($scope, $key, $requestHash);
             }
@@ -79,7 +79,7 @@ final readonly class IdempotencyKeyStore
 
     public function complete(string $scope, string $key, StoredResponse $response): void
     {
-        $this->table()->where('scope', $scope)->where('key', $key)->update([
+        $this->table()->where('scope', $scope)->where('key_hash', self::hashKey($key))->update([
             'status' => 'completed',
             'response_status' => $response->status,
             'response_headers' => json_encode($response->headers, JSON_THROW_ON_ERROR),
@@ -93,7 +93,7 @@ final readonly class IdempotencyKeyStore
      */
     public function release(string $scope, string $key): void
     {
-        $this->table()->where('scope', $scope)->where('key', $key)->delete();
+        $this->table()->where('scope', $scope)->where('key_hash', self::hashKey($key))->delete();
     }
 
     /**
@@ -102,6 +102,14 @@ final readonly class IdempotencyKeyStore
     public function pruneExpired(): int
     {
         return $this->table()->where('expires_at', '<=', CarbonImmutable::now('UTC'))->delete();
+    }
+
+    /**
+     * Keys are compared by hash: exact (case-sensitive) on every database, fixed length for the index.
+     */
+    public static function hashKey(string $key): string
+    {
+        return hash('sha256', $key);
     }
 
     private function table(): Builder
