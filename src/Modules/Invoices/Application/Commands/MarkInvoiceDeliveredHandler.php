@@ -67,8 +67,9 @@ final readonly class MarkInvoiceDeliveredHandler
             DeliveryOutcome::AlreadySentToClient => $this->logger->info('Duplicate delivery confirmation ignored.', $context),
             // The Notifications module is shared, so the reference may belong to another module.
             DeliveryOutcome::UnknownInvoice => $this->logger->info('Delivery confirmation for an unknown invoice ignored.', $context),
-            // Only reachable when a failed send was reverted but the provider delivered anyway:
-            // the customer has the email while we show draft. Needs a human, hence a warning.
+            // Reachable when every send attempt went unconfirmed and the invoice was handed back
+            // to a human, then the provider delivered after all (the customer has the email while
+            // we show draft), or for an invoice that was never sent. Needs a human: a warning.
             DeliveryOutcome::NotSending => $this->logger->warning('Delivery confirmed for an invoice that is not sending; ignored.', $context),
         };
 
