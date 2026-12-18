@@ -23,7 +23,7 @@ final class InMemoryFakesTest extends HandlerTestCase
         try {
             $this->transactions->transactional(function () use ($invoice): void {
                 $locked = $this->invoices->findForUpdate($invoice->id());
-                $locked->markSending();
+                $locked->markSending(InvoiceMother::at());
                 $this->invoices->save($locked);
                 $this->invoices->save(InvoiceMother::draft());
 
@@ -44,7 +44,7 @@ final class InMemoryFakesTest extends HandlerTestCase
 
         $this->transactions->transactional(function () use ($invoice): void {
             $locked = $this->invoices->findForUpdate($invoice->id());
-            $locked->markSending();
+            $locked->markSending(InvoiceMother::at());
             $this->invoices->save($locked);
         });
 
@@ -57,7 +57,7 @@ final class InMemoryFakesTest extends HandlerTestCase
         $invoice = InvoiceMother::draft();
         $this->invoices->save($invoice);
 
-        $invoice->markSending();
+        $invoice->markSending(InvoiceMother::at());
 
         self::assertSame(StatusEnum::Draft, $this->invoices->find($invoice->id())->status());
     }

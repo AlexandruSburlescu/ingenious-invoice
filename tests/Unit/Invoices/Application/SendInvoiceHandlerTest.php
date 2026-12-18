@@ -8,10 +8,10 @@ use Modules\Invoices\Application\Commands\MarkInvoiceDeliveredCommand;
 use Modules\Invoices\Application\Commands\MarkInvoiceDeliveredHandler;
 use Modules\Invoices\Application\Commands\SendInvoiceCommand;
 use Modules\Invoices\Application\Commands\SendInvoiceHandler;
+use Modules\Invoices\Application\Commands\SendResult;
 use Modules\Invoices\Domain\Entities\Invoice;
 use Modules\Invoices\Domain\Enums\StatusEnum;
 use Modules\Invoices\Domain\Exceptions\InvalidInvoiceData;
-use Modules\Invoices\Domain\Exceptions\InvalidStatusTransition;
 use Modules\Invoices\Domain\Exceptions\InvoiceNotFound;
 use Modules\Invoices\Domain\Exceptions\InvoiceNotReadyToSend;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
@@ -23,7 +23,12 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
 {
     private function handler(): SendInvoiceHandler
     {
-        return new SendInvoiceHandler($this->invoices, $this->notifier, $this->transactions, $this->logger);
+        return new SendInvoiceHandler($this->invoices, $this->notifier, $this->transactions, $this->clock, $this->logger);
+    }
+
+    private function send(Invoice|string $invoice): SendResult
+    {
+        return $this->handler()->handle(new SendInvoiceCommand($invoice instanceof Invoice ? $invoice->id()->value : $invoice));
     }
 
     private function stored(Invoice $invoice): Invoice
@@ -33,45 +38,49 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         return $invoice;
     }
 
-    private function statusOf(Invoice $invoice): StatusEnum
+    private function reloaded(Invoice $invoice): Invoice
     {
-        return $this->invoices->find($invoice->id())->status();
+        return $this->invoices->find($invoice->id());
+    }
+
+    private function deliverDuringNotify(): void
+    {
+        $delivered = new MarkInvoiceDeliveredHandler($this->invoices, $this->transactions, $this->logger);
+        $this->notifier->beforeOutcome(fn (Invoice $i) => $delivered->handle(new MarkInvoiceDeliveredCommand($i->id()->value)));
     }
 
     // ---- happy path --------------------------------------------------------
 
-    public function testSendsADraftAndMovesItToSending(): void
+    public function testSendsADraftAndRecordsTheFirstAttempt(): void
     {
         $invoice = $this->stored(InvoiceMother::draft());
 
-        $view = $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+        $result = $this->send($invoice);
 
-        self::assertSame('sending', $view->status);
-        self::assertSame($invoice->id()->value, $view->id);
-        self::assertSame(StatusEnum::Sending, $this->statusOf($invoice));
+        self::assertTrue($result->newlySent);
+        self::assertSame('sending', $result->invoice->status);
         self::assertSame([$invoice->id()->value], $this->notifier->sent);
+        self::assertSame(1, $this->reloaded($invoice)->sendAttempts());
+        self::assertEquals($this->clock->now(), $this->reloaded($invoice)->lastSendAttemptAt());
         self::assertSame(['info'], $this->logger->levels());
-        self::assertSame($invoice->id()->value, $this->logger->records[0]['context']['invoice_id']);
     }
 
     public function testStatusIsCommittedBeforeTheNotifierIsCalled(): void
     {
         $invoice = $this->stored(InvoiceMother::draft());
-        $statusSeenByNotifier = null;
-        $this->notifier->beforeOutcome(function (Invoice $i) use (&$statusSeenByNotifier): void {
-            $statusSeenByNotifier = $this->invoices->find($i->id())->status();
+        $seen = null;
+        $this->notifier->beforeOutcome(function (Invoice $i) use (&$seen): void {
+            $seen = $this->invoices->find($i->id())->status();
         });
 
-        $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+        $this->send($invoice);
 
-        self::assertSame(StatusEnum::Sending, $statusSeenByNotifier);
+        self::assertSame(StatusEnum::Sending, $seen);
     }
 
     public function testNoTransactionIsOpenWhileTheNotifierRuns(): void
     {
-        $invoice = $this->stored(InvoiceMother::draft());
-
-        $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+        $this->send($this->stored(InvoiceMother::draft()));
 
         self::assertSame([false], $this->notifier->calledInsideTransaction);
     }
@@ -80,7 +89,7 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
     {
         $invoice = $this->stored(InvoiceMother::draft());
 
-        $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+        $this->send($invoice);
 
         self::assertSame([$invoice->id()->value], $this->invoices->lockedIds);
         self::assertSame(1, $this->transactions->started);
@@ -90,21 +99,70 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
     {
         $invoice = $this->stored(InvoiceMother::draft());
 
-        $this->handler()->handle(new SendInvoiceCommand(strtoupper($invoice->id()->value)));
+        $this->send(strtoupper($invoice->id()->value));
 
-        self::assertSame(StatusEnum::Sending, $this->statusOf($invoice));
+        self::assertSame(StatusEnum::Sending, $this->reloaded($invoice)->status());
     }
 
     public function testReturnsTheFreshStateWhenDeliveryIsConfirmedDuringTheCall(): void
     {
-        // The mock provider fires its webhook synchronously, inside notify().
         $invoice = $this->stored(InvoiceMother::draft());
-        $delivered = new MarkInvoiceDeliveredHandler($this->invoices, $this->transactions, $this->logger);
-        $this->notifier->beforeOutcome(fn (Invoice $i) => $delivered->handle(new MarkInvoiceDeliveredCommand($i->id()->value)));
+        $this->deliverDuringNotify();
 
-        $view = $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+        self::assertSame('sent-to-client', $this->send($invoice)->invoice->status);
+    }
 
-        self::assertSame('sent-to-client', $view->status);
+    // ---- idempotency: one email, however many calls -------------------------
+
+    #[DataProvider('alreadyStarted')]
+    public function testARepeatedSendChangesNothingAndEmailsNobody(Invoice $invoice, string $expectedStatus): void
+    {
+        $this->stored($invoice);
+        $saves = $this->invoices->saves;
+        $attempts = $invoice->sendAttempts();
+
+        $result = $this->send($invoice);
+
+        self::assertFalse($result->newlySent);
+        self::assertSame($expectedStatus, $result->invoice->status);
+        self::assertSame([], $this->notifier->sent);
+        self::assertSame($saves, $this->invoices->saves);
+        self::assertSame($attempts, $this->reloaded($invoice)->sendAttempts());
+        self::assertSame(['info'], $this->logger->levels());
+    }
+
+    /** @return iterable<string, array{Invoice, string}> */
+    public static function alreadyStarted(): iterable
+    {
+        yield 'sending' => [InvoiceMother::sending(), 'sending'];
+        yield 'sent-to-client' => [InvoiceMother::sentToClient(), 'sent-to-client'];
+    }
+
+    public function testManyCallsForTheSameInvoiceEmailOnce(): void
+    {
+        $invoice = $this->stored(InvoiceMother::draft());
+
+        $results = array_map(fn (): SendResult => $this->send($invoice), range(1, 5));
+
+        self::assertCount(1, $this->notifier->sent);
+        self::assertSame([true, false, false, false, false], array_map(static fn (SendResult $r): bool => $r->newlySent, $results));
+    }
+
+    public function testACallArrivingWhileTheFirstIsTalkingToTheProviderIsANoOp(): void
+    {
+        // The second request runs while the first is inside notify(): the row is already "sending".
+        $invoice = $this->stored(InvoiceMother::draft());
+        $second = null;
+        $this->notifier->beforeOutcome(function () use ($invoice, &$second): void {
+            $this->notifier->beforeOutcome(static fn () => null);
+            $second = $this->send($invoice);
+        });
+
+        $first = $this->send($invoice);
+
+        self::assertTrue($first->newlySent);
+        self::assertFalse($second->newlySent);
+        self::assertCount(1, $this->notifier->sent);
     }
 
     // ---- rejected sends: nobody is emailed ---------------------------------
@@ -112,7 +170,7 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
     public function testUnknownInvoiceIsNotFound(): void
     {
         try {
-            $this->handler()->handle(new SendInvoiceCommand(InvoiceId::generate()->value));
+            $this->send(InvoiceId::generate()->value);
             self::fail('Expected InvoiceNotFound.');
         } catch (InvoiceNotFound) {
             self::assertSame([], $this->notifier->sent);
@@ -122,34 +180,11 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
     public function testMalformedIdIsRejectedBeforeAnyWork(): void
     {
         try {
-            $this->handler()->handle(new SendInvoiceCommand('not-a-uuid'));
+            $this->send('not-a-uuid');
             self::fail('Expected InvalidInvoiceData.');
         } catch (InvalidInvoiceData) {
             self::assertSame(0, $this->transactions->started);
-            self::assertSame([], $this->notifier->sent);
         }
-    }
-
-    #[DataProvider('nonDraftInvoices')]
-    public function testOnlyDraftsCanBeSent(Invoice $invoice): void
-    {
-        $this->stored($invoice);
-        $before = $invoice->status();
-
-        try {
-            $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
-            self::fail('Expected InvalidStatusTransition.');
-        } catch (InvalidStatusTransition) {
-            self::assertSame($before, $this->statusOf($invoice));
-            self::assertSame([], $this->notifier->sent);
-        }
-    }
-
-    /** @return iterable<string, array{Invoice}> */
-    public static function nonDraftInvoices(): iterable
-    {
-        yield 'sending' => [InvoiceMother::sending()];
-        yield 'sent-to-client' => [InvoiceMother::sentToClient()];
     }
 
     public function testDraftWithoutLinesIsNotSent(): void
@@ -157,26 +192,45 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         $invoice = $this->stored(InvoiceMother::empty());
 
         try {
-            $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+            $this->send($invoice);
             self::fail('Expected InvoiceNotReadyToSend.');
         } catch (InvoiceNotReadyToSend) {
-            self::assertSame(StatusEnum::Draft, $this->statusOf($invoice));
+            self::assertSame(StatusEnum::Draft, $this->reloaded($invoice)->status());
             self::assertSame([], $this->notifier->sent);
         }
     }
 
-    public function testSecondSendOfTheSameInvoiceIsRejectedAndEmailsOnlyOnce(): void
+    // ---- provider failures: accepted, retried later -------------------------
+
+    public function testProviderFailureKeepsTheInvoiceSendingForTheRetryJob(): void
     {
         $invoice = $this->stored(InvoiceMother::draft());
-        $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+        $cause = new RuntimeException('SMTP down');
+        $this->notifier->failWith($cause);
 
-        try {
-            $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
-            self::fail('Expected InvalidStatusTransition.');
-        } catch (InvalidStatusTransition) {
-            self::assertCount(1, $this->notifier->sent);
-        }
+        $result = $this->send($invoice);
+
+        self::assertTrue($result->newlySent);
+        self::assertSame('sending', $result->invoice->status);
+        self::assertSame(1, $this->reloaded($invoice)->sendAttempts());
+        self::assertSame(['warning'], $this->logger->levels());
+        self::assertSame($invoice->id()->value, $this->logger->records[0]['context']['invoice_id']);
+        self::assertSame($cause, $this->logger->records[0]['context']['exception']);
     }
+
+    public function testProviderFailureAfterDeliveryWasConfirmedLeavesItDelivered(): void
+    {
+        // The provider accepted the email and its webhook landed, then our call timed out.
+        $invoice = $this->stored(InvoiceMother::draft());
+        $this->deliverDuringNotify();
+        $this->notifier->failWith(new RuntimeException('read timeout'));
+
+        $result = $this->send($invoice);
+
+        self::assertSame('sent-to-client', $result->invoice->status);
+    }
+
+    // ---- database failures -------------------------------------------------
 
     public function testFailingToSaveTheStatusEmailsNobodyAndChangesNothing(): void
     {
@@ -184,13 +238,27 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         $this->invoices->failNextSaveWith = new RuntimeException('disk full');
 
         try {
-            $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
+            $this->send($invoice);
             self::fail('Expected the save failure to propagate.');
         } catch (RuntimeException $exception) {
             self::assertSame('disk full', $exception->getMessage());
             self::assertSame([], $this->notifier->sent);
-            self::assertSame(StatusEnum::Draft, $this->statusOf($invoice));
+            self::assertSame(StatusEnum::Draft, $this->reloaded($invoice)->status());
             self::assertSame(1, $this->transactions->rolledBack);
+        }
+    }
+
+    public function testDatabaseFailureWhileMarkingSendingEmailsNobody(): void
+    {
+        $invoice = $this->stored(InvoiceMother::draft());
+        $this->transactions->failOnTransaction = 1;
+
+        try {
+            $this->send($invoice);
+            self::fail('Expected the database failure to propagate.');
+        } catch (RuntimeException) {
+            self::assertSame([], $this->notifier->sent);
+            self::assertSame(StatusEnum::Draft, $this->reloaded($invoice)->status());
         }
     }
 
@@ -201,20 +269,6 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
 
         $this->expectException(InvoiceNotFound::class);
 
-        $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
-    }
-
-    public function testDatabaseFailureWhileMarkingSendingEmailsNobody(): void
-    {
-        $invoice = $this->stored(InvoiceMother::draft());
-        $this->transactions->failOnTransaction = 1;
-
-        try {
-            $this->handler()->handle(new SendInvoiceCommand($invoice->id()->value));
-            self::fail('Expected the database failure to propagate.');
-        } catch (RuntimeException) {
-            self::assertSame([], $this->notifier->sent);
-            self::assertSame(StatusEnum::Draft, $this->statusOf($invoice));
-        }
+        $this->send($invoice);
     }
 }

@@ -10,6 +10,7 @@ use Modules\Invoices\Domain\Enums\StatusEnum;
 use Modules\Invoices\Domain\Exceptions\InvalidInvoiceData;
 use Modules\Invoices\Domain\Exceptions\InvalidStatusTransition;
 use Modules\Invoices\Domain\Exceptions\InvoiceNotReadyToSend;
+use Modules\Invoices\Domain\Exceptions\SendAttemptsExhausted;
 use Modules\Invoices\Domain\ValueObjects\CustomerEmail;
 use Modules\Invoices\Domain\ValueObjects\CustomerName;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
@@ -80,13 +81,15 @@ final class InvoiceTest extends TestCase
         $id = InvoiceId::generate();
         $line = ProductLine::create('A', 1, 5);
 
-        $invoice = Invoice::reconstitute($id, new CustomerName('X'), new CustomerEmail('x@example.com'), StatusEnum::Sending, [$line]);
+        $invoice = Invoice::reconstitute($id, new CustomerName('X'), new CustomerEmail('x@example.com'), StatusEnum::Sending, [$line], 2, InvoiceMother::at());
 
         self::assertTrue($id->equals($invoice->id()));
         self::assertSame(StatusEnum::Sending, $invoice->status());
         self::assertSame('X', $invoice->customerName()->value);
         self::assertSame('x@example.com', $invoice->customerEmail()->value);
         self::assertSame([$line], $invoice->productLines());
+        self::assertSame(2, $invoice->sendAttempts());
+        self::assertEquals(InvoiceMother::at(), $invoice->lastSendAttemptAt());
     }
 
     // ---- draft -> sending --------------------------------------------------
@@ -95,7 +98,7 @@ final class InvoiceTest extends TestCase
     {
         $invoice = InvoiceMother::draft();
 
-        $invoice->markSending();
+        $invoice->markSending(InvoiceMother::at());
 
         self::assertSame(StatusEnum::Sending, $invoice->status());
     }
@@ -105,7 +108,7 @@ final class InvoiceTest extends TestCase
         $invoice = InvoiceMother::empty();
 
         try {
-            $invoice->markSending();
+            $invoice->markSending(InvoiceMother::at());
             self::fail('Expected InvoiceNotReadyToSend.');
         } catch (InvoiceNotReadyToSend) {
             self::assertSame(StatusEnum::Draft, $invoice->status());
@@ -118,7 +121,7 @@ final class InvoiceTest extends TestCase
         $before = $invoice->status();
 
         try {
-            $invoice->markSending();
+            $invoice->markSending(InvoiceMother::at());
             self::fail('Expected InvalidStatusTransition.');
         } catch (InvalidStatusTransition) {
             self::assertSame($before, $invoice->status());
@@ -168,8 +171,10 @@ final class InvoiceTest extends TestCase
         $invoice = InvoiceMother::sentToClient();
 
         foreach ([
-            fn () => $invoice->markSending(),
+            fn () => $invoice->markSending(InvoiceMother::at()),
             fn () => $invoice->markSentToClient(),
+            fn () => $invoice->recordSendAttempt(InvoiceMother::at()),
+            fn () => $invoice->abandonSending(),
         ] as $transition) {
             try {
                 $transition();
@@ -271,7 +276,7 @@ final class InvoiceTest extends TestCase
         $this->expectException(InvoiceNotReadyToSend::class);
         $this->expectExceptionMessage((string) $invoice->id());
 
-        $invoice->markSending();
+        $invoice->markSending(InvoiceMother::at());
     }
 
     public function testCustomerDetailsAreExposedAsGiven(): void
@@ -282,10 +287,136 @@ final class InvoiceTest extends TestCase
         self::assertSame('jane@example.com', $invoice->customerEmail()->value);
     }
 
+    // ---- send attempts ------------------------------------------------------
+
+    public function testANewDraftHasNoSendAttempts(): void
+    {
+        $invoice = InvoiceMother::draft();
+
+        self::assertSame(0, $invoice->sendAttempts());
+        self::assertNull($invoice->lastSendAttemptAt());
+        self::assertFalse($invoice->isSendingOrSent());
+    }
+
+    public function testMarkingSendingCountsTheFirstAttempt(): void
+    {
+        $invoice = InvoiceMother::draft();
+
+        $invoice->markSending(InvoiceMother::at('2026-03-01 10:00:00'));
+
+        self::assertSame(1, $invoice->sendAttempts());
+        self::assertEquals(InvoiceMother::at('2026-03-01 10:00:00'), $invoice->lastSendAttemptAt());
+        self::assertTrue($invoice->isSendingOrSent());
+    }
+
+    public function testEachRetryIsCountedUpToTheMaximum(): void
+    {
+        $invoice = InvoiceMother::sending();
+
+        for ($attempt = 2; $attempt <= Invoice::MAX_SEND_ATTEMPTS; $attempt++) {
+            $invoice->recordSendAttempt(InvoiceMother::at("2026-01-01 12:{$attempt}0:00"));
+            self::assertSame($attempt, $invoice->sendAttempts());
+        }
+
+        self::assertFalse($invoice->hasSendAttemptsLeft());
+        self::assertEquals(InvoiceMother::at('2026-01-01 12:50:00'), $invoice->lastSendAttemptAt());
+
+        $this->expectException(SendAttemptsExhausted::class);
+        $invoice->recordSendAttempt(InvoiceMother::at('2026-01-01 13:00:00'));
+    }
+
+    #[DataProvider('nonSendingInvoices')]
+    public function testOnlyASendingInvoiceCanBeRetried(Invoice $invoice): void
+    {
+        $this->expectException(InvalidStatusTransition::class);
+
+        $invoice->recordSendAttempt(InvoiceMother::at());
+    }
+
+    public function testAnExhaustedInvoiceGoesBackToDraftWithAFreshStart(): void
+    {
+        $invoice = $this->exhausted();
+
+        $invoice->abandonSending();
+
+        self::assertSame(StatusEnum::Draft, $invoice->status());
+        self::assertSame(0, $invoice->sendAttempts());
+        self::assertNull($invoice->lastSendAttemptAt());
+
+        $invoice->markSending(InvoiceMother::at());
+        self::assertSame(1, $invoice->sendAttempts());
+    }
+
+    public function testSendingCannotBeAbandonedWhileAttemptsAreLeft(): void
+    {
+        $invoice = InvoiceMother::sending();
+
+        try {
+            $invoice->abandonSending();
+            self::fail('Expected InvalidStatusTransition.');
+        } catch (InvalidStatusTransition $exception) {
+            self::assertStringContainsString('1 of 5 used', $exception->getMessage());
+            self::assertSame(StatusEnum::Sending, $invoice->status());
+        }
+    }
+
+    #[DataProvider('nonSendingInvoices')]
+    public function testOnlyASendingInvoiceCanBeAbandoned(Invoice $invoice): void
+    {
+        $this->expectException(InvalidStatusTransition::class);
+
+        $invoice->abandonSending();
+    }
+
+    public function testDeliveryAfterRetriesKeepsTheAttemptHistory(): void
+    {
+        $invoice = InvoiceMother::sending();
+        $invoice->recordSendAttempt(InvoiceMother::at('2026-01-01 12:15:00'));
+
+        $invoice->markSentToClient();
+
+        self::assertSame(2, $invoice->sendAttempts());
+        self::assertEquals(InvoiceMother::at('2026-01-01 12:15:00'), $invoice->lastSendAttemptAt());
+    }
+
+    #[DataProvider('inconsistentAttemptStates')]
+    public function testInconsistentAttemptStateFailsToLoad(StatusEnum $status, int $attempts, bool $hasTime): void
+    {
+        $this->expectException(InvalidInvoiceData::class);
+
+        Invoice::reconstitute(
+            InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), $status,
+            [ProductLine::create('A', 1, 1)], $attempts, $hasTime ? InvoiceMother::at() : null,
+        );
+    }
+
+    /** @return iterable<string, array{StatusEnum, int, bool}> */
+    public static function inconsistentAttemptStates(): iterable
+    {
+        yield 'draft with attempts' => [StatusEnum::Draft, 1, true];
+        yield 'draft with an attempt time' => [StatusEnum::Draft, 0, true];
+        yield 'sending with no attempts' => [StatusEnum::Sending, 0, true];
+        yield 'sending with no attempt time' => [StatusEnum::Sending, 1, false];
+        yield 'sending beyond the maximum' => [StatusEnum::Sending, Invoice::MAX_SEND_ATTEMPTS + 1, true];
+        yield 'delivered with no attempts' => [StatusEnum::SentToClient, 0, true];
+        yield 'negative attempts' => [StatusEnum::Sending, -1, true];
+    }
+
+    private function exhausted(): Invoice
+    {
+        $invoice = InvoiceMother::sending();
+
+        while ($invoice->hasSendAttemptsLeft()) {
+            $invoice->recordSendAttempt(InvoiceMother::at());
+        }
+
+        return $invoice;
+    }
+
     public function testTransitionErrorNamesBothStatuses(): void
     {
         $this->expectExceptionMessageMatches('/from \[sent-to-client\] to \[sending\]/');
 
-        InvoiceMother::sentToClient()->markSending();
+        InvoiceMother::sentToClient()->markSending(InvoiceMother::at());
     }
 }

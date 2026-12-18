@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Invoices\Wiring;
 
+use DateTimeImmutable;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
 use LogicException;
@@ -12,7 +13,6 @@ use Modules\Invoices\Application\Commands\SendInvoiceHandler;
 use Modules\Invoices\Application\Views\InvoiceView;
 use Modules\Invoices\Domain\Entities\Invoice;
 use Modules\Invoices\Domain\Enums\StatusEnum;
-use Modules\Invoices\Domain\Exceptions\InvalidStatusTransition;
 use Modules\Invoices\Domain\Repositories\InvoiceRepositoryInterface;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
 use Modules\Notifications\Api\Events\WebhookDeliveredEvent;
@@ -53,7 +53,7 @@ final class SendAndDeliverFlowTest extends TestCase
 
     private function send(Invoice $invoice): InvoiceView
     {
-        return $this->app->make(SendInvoiceHandler::class)->handle(new SendInvoiceCommand($invoice->id()->value));
+        return $this->app->make(SendInvoiceHandler::class)->handle(new SendInvoiceCommand($invoice->id()->value))->invoice;
     }
 
     private function statusOf(Invoice $invoice): StatusEnum
@@ -112,12 +112,10 @@ final class SendAndDeliverFlowTest extends TestCase
         $invoice = $this->stored(InvoiceMother::draft());
         $this->send($invoice);
 
-        try {
-            $this->send($invoice);
-            self::fail('Expected InvalidStatusTransition.');
-        } catch (InvalidStatusTransition) {
-            self::assertCount(1, $driver->sent);
-        }
+        $again = $this->send($invoice);
+
+        self::assertSame('sending', $again->status);
+        self::assertCount(1, $driver->sent);
     }
 
     public function testWebhookOutcomesAreLoggedAtTheRightLevel(): void
@@ -188,6 +186,11 @@ final class SendAndDeliverFlowTest extends TestCase
             }
 
             public function save(Invoice $invoice): void
+            {
+                throw new LogicException('Database unavailable.');
+            }
+
+            public function findIdsStuckInSending(DateTimeImmutable $lastAttemptBefore, int $limit): array
             {
                 throw new LogicException('Database unavailable.');
             }

@@ -68,7 +68,7 @@ final class NoRedirectsTest extends InvoiceFeatureTestCase
         $this->sendInvoice($sent)->assertAccepted();
 
         $this->plain('POST', "/api/invoices/{$empty}/send")->assertUnprocessable()->assertHeader('Content-Type', 'application/json');
-        $this->plain('POST', "/api/invoices/{$sent}/send")->assertConflict()->assertHeader('Content-Type', 'application/json');
+        $this->plain('POST', "/api/invoices/{$sent}/send")->assertOk()->assertHeader('Content-Type', 'application/json');
     }
 
     public function testSuccessesWorkWithoutAnAcceptHeader(): void

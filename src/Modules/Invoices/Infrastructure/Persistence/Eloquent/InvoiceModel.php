@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Invoices\Infrastructure\Persistence\Eloquent;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -15,6 +16,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string $customer_name
  * @property string $customer_email
  * @property string $status
+ * @property int $send_attempts
+ * @property CarbonImmutable|null $last_send_attempt_at
  */
 final class InvoiceModel extends Model
 {
@@ -25,6 +28,14 @@ final class InvoiceModel extends Model
     public $incrementing = false;
 
     protected $guarded = [];
+
+    protected function casts(): array
+    {
+        return [
+            'send_attempts' => 'integer',
+            'last_send_attempt_at' => 'immutable_datetime',
+        ];
+    }
 
     /**
      * @return HasMany<ProductLineModel, $this>

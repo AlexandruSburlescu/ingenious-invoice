@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Support\Invoices;
 
+use Closure;
+use DateTimeImmutable;
 use LogicException;
 use Modules\Invoices\Domain\Entities\Invoice;
+use Modules\Invoices\Domain\Enums\StatusEnum;
 use Modules\Invoices\Domain\Repositories\InvoiceRepositoryInterface;
 use Modules\Invoices\Domain\ValueObjects\InvoiceId;
 use Throwable;
@@ -25,6 +28,9 @@ final class InMemoryInvoiceRepository implements InvoiceRepositoryInterface
 
     /** @var list<string> */
     public array $lockedIds = [];
+
+    /** Runs between listing stuck invoices and returning them, to simulate a race. */
+    public ?Closure $afterListingStuck = null;
 
     /** Make the next save() throw, to simulate a write failing mid-transaction. */
     public ?Throwable $failNextSaveWith = null;
@@ -64,6 +70,25 @@ final class InMemoryInvoiceRepository implements InvoiceRepositoryInterface
 
         $this->saves++;
         $this->invoices[$invoice->id()->value] = clone $invoice;
+    }
+
+    public function findIdsStuckInSending(DateTimeImmutable $lastAttemptBefore, int $limit): array
+    {
+        $stuck = array_values(array_filter(
+            $this->invoices,
+            static fn (Invoice $i): bool => $i->status() === StatusEnum::Sending
+                && $i->lastSendAttemptAt() !== null
+                && $i->lastSendAttemptAt() < $lastAttemptBefore,
+        ));
+        usort($stuck, static fn (Invoice $a, Invoice $b): int => $a->lastSendAttemptAt() <=> $b->lastSendAttemptAt());
+
+        $ids = array_map(static fn (Invoice $i): InvoiceId => $i->id(), array_slice($stuck, 0, $limit));
+
+        if ($this->afterListingStuck !== null) {
+            ($this->afterListingStuck)();
+        }
+
+        return $ids;
     }
 
     public function forget(InvoiceId $id): void

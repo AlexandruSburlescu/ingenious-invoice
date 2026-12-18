@@ -54,24 +54,25 @@ final class SendInvoiceTest extends InvoiceFeatureTestCase
         self::assertSame([], $this->notifications->sent);
     }
 
-    public function testSecondSendIsAConflictAndEmailsOnlyOnce(): void
+    public function testARepeatedSendIsIdempotentAndEmailsOnlyOnce(): void
     {
         $id = $this->createInvoice();
 
         $this->sendInvoice($id)->assertAccepted();
-        $this->sendInvoice($id)->assertConflict()->assertJsonStructure(['message']);
+        $this->sendInvoice($id)->assertOk()->assertJsonPath('data.status', 'sending');
+        $this->sendInvoice($id)->assertOk()->assertJsonPath('data.status', 'sending');
 
         self::assertCount(1, $this->notifications->sent);
         self::assertSame('sending', $this->statusOf($id));
     }
 
-    public function testDeliveredInvoiceCannotBeSentAgain(): void
+    public function testSendingADeliveredInvoiceAgainChangesNothing(): void
     {
         $id = $this->createInvoice();
         $this->sendInvoice($id)->assertAccepted();
         $this->deliveryWebhook($id)->assertNoContent();
 
-        $this->sendInvoice($id)->assertConflict();
+        $this->sendInvoice($id)->assertOk()->assertJsonPath('data.status', 'sent-to-client');
 
         self::assertCount(1, $this->notifications->sent);
         self::assertSame('sent-to-client', $this->statusOf($id));
