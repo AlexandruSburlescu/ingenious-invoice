@@ -19,7 +19,7 @@ The suite also passes on MySQL 8.4: set `DB_CONNECTION=mysql` and the usual `DB_
 
 ## API
 
-All responses are JSON and wrapped in `{"data": …}`, including errors, whatever the `Accept` header says.
+All responses are JSON, including errors, whatever the `Accept` header says. Successful responses are wrapped in `{"data": …}`; errors are `{"message": …}`, plus field-level `"errors"` on validation failures. An invoice has at most 100 product lines.
 
 | Method | Path | Success | Errors |
 |---|---|---|---|
@@ -83,7 +83,7 @@ Mutation testing found five real gaps, all fixed, and each fix has a test.
 
 ### When send/deliver goes wrong
 
-Sending commits `sending` first, then calls the provider **outside** the transaction. Once the user presses send, the system owns delivery and the status never goes backwards on its own.
+Sending commits `sending` first, then calls the provider **outside** the transaction. Once the user presses send, the system owns delivery; the invoice only falls back to `draft` after 5 failed attempts.
 
 | What happens | How it recovers |
 |---|---|
@@ -106,12 +106,12 @@ Delivery is **at least once**. The invoice id is the provider reference, so a pr
 - **Idempotency takeover after 60 seconds.** An in-progress key older than that is treated as a crashed request. A request genuinely running longer could be taken over, but PHP's default limit is 30 seconds.
 - **Idempotent replays return the original response.** A replay of a send can show `sending` after the invoice has been delivered. This is by design: it's the response to that request.
 - **Totals can reach `PHP_INT_MAX`.** Values above 2^53 lose precision in JavaScript clients.
-- **Saving costs about 2 queries per line.** That's fine with the 100-line limit.
+- **Saving costs about 2 queries per line.** That's fine with the 100-line-per-invoice cap.
 - **Changes to the provided code:** `ext-intl` for international emails, a PHP 8.5 deprecation fix in `config/database.php`, JSON-only errors for `/api/*`, and no trailing-slash redirect for `/api/` in `.htaccess`.
 
 ### How I used AI
 
 - Grok mapped the repository and wrote a handoff brief.
-- I used Claude to build the module. The first attempt built everything at once; I stopped it, kept it on a separate branch for comparison, and rebuilt one step at a time: domain, use cases, storage, wiring, endpoints, failure handling, idempotency, and a full review.
-- Each step was a pull request that I reviewed before merging, and the design decisions were mine at each step: for example keeping the invoice in `sending` instead of reverting it, retrying every 15 minutes up to 5 attempts, and adding the Idempotency-Key header.
+- I used Claude to build the module. The first attempt built everything at once; I stopped it, kept it locally for comparison, and rebuilt one step at a time: domain, use cases, storage, wiring, endpoints, failure handling, idempotency, and a full review.
+- Each step was built on its own branch and reviewed as a diff before merging into `main`, and the design decisions were mine at each step: for example keeping the invoice in `sending` instead of reverting it, retrying every 15 minutes up to 5 attempts, and adding the Idempotency-Key header.
 - After each step I went back over the tests. Those reviews found real gaps: product line boundaries, missing handler paths, nested transactions, a validation trap where `min:1` compared string length, and a redirect to `/` for clients without `Accept: application/json`.

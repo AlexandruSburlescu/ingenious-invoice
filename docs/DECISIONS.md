@@ -1,6 +1,6 @@
 # Decisions, step by step
 
-The [README](../README.md) gives the summary. This file has the detail: what I decided at each step, why, and what the reviews of the tests found. Each step was its own branch and pull request, merged only after review.
+The [README](../README.md) gives the summary. This file has the detail: what I decided at each step, why, and what the reviews of the tests found. Each step was built on its own branch and reviewed as a diff before merging into `main`.
 
 ## 1. Domain
 
@@ -25,7 +25,7 @@ The [README](../README.md) gives the summary. This file has the detail: what I d
 - A `position` column keeps the lines in order, since UUID keys have no order. The provided migrations are untouched; mine are reversible.
 - Lines are synced on save rather than deleted and reinserted: line ids stay stable and unchanged rows aren't rewritten. A save is all-or-nothing, also inside an outer transaction.
 - SQLite has no row locks, so `FOR UPDATE` is proven through the MySQL and PostgreSQL query grammars. A mutation check confirms that removing the lock fails the test.
-- Trade-off: a save costs about 2 queries per line. That's fine with the 100-line limit.
+- Trade-off: a save costs about 2 queries per line. That's fine with the 100-line-per-invoice cap.
 
 ## 4. Wiring
 
