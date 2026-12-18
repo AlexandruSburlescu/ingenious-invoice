@@ -27,7 +27,8 @@ final class RowLockingTest extends TestCase
     private function sqlFor(string $connection, callable $call): array
     {
         $name = "lock_probe_{$connection}";
-        config(["database.connections.{$name}" => config('database.connections.sqlite')]);
+        // Its own in-memory SQLite connection: only the grammar matters, whatever DB the suite runs on.
+        config(["database.connections.{$name}" => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
 
         $db = DB::connection($name);
         $db->setQueryGrammar(match ($connection) {

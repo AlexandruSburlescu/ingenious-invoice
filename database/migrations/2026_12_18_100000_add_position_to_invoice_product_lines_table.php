@@ -19,11 +19,21 @@ return new class extends Migration
         });
     }
 
+    /**
+     * MySQL reuses the (invoice_id, position) index to back the invoice_id foreign key,
+     * so it refuses to drop that index while the key exists: drop the key first, then
+     * restore it exactly as the original migration defines it.
+     */
     public function down(): void
     {
         Schema::table('invoice_product_lines', static function (Blueprint $table): void {
+            $table->dropForeign(['invoice_id']);
             $table->dropIndex(['invoice_id', 'position']);
             $table->dropColumn('position');
+        });
+
+        Schema::table('invoice_product_lines', static function (Blueprint $table): void {
+            $table->foreign('invoice_id')->references('id')->on('invoices');
         });
     }
 };
