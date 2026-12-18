@@ -156,6 +156,7 @@ final class CreateInvoiceTest extends InvoiceFeatureTestCase
         yield 'name not a string' => [['customer_name' => ['x']], 'customer_name'];
         yield 'name too long' => [['customer_name' => str_repeat('a', 256)], 'customer_name'];
         yield 'missing email' => [['customer_email' => null], 'customer_email'];
+        yield 'email not a string' => [['customer_email' => ['jane@example.com']], 'customer_email'];
         yield 'invalid email' => [['customer_email' => 'not-an-email'], 'customer_email'];
         yield 'email too long' => [['customer_email' => str_repeat('a', 250).'@example.com'], 'customer_email'];
         yield 'lines not an array' => [['product_lines' => 'widget'], 'product_lines'];
@@ -266,6 +267,35 @@ final class CreateInvoiceTest extends InvoiceFeatureTestCase
             ->assertJsonValidationErrors(['product_lines.0.quantity', 'product_lines.0.unit_price']);
 
         $this->assertDatabaseCount('invoices', 0);
+    }
+
+    /**
+     * A key that is absent is different from a key set to null: only "required" catches it.
+     */
+    #[DataProvider('lineFields')]
+    public function testALineWithAFieldMissingEntirelyIsAFieldError(string $field): void
+    {
+        $line = ['name' => 'Widget', 'quantity' => 1, 'unit_price' => 100];
+        unset($line[$field]);
+
+        $this->postJson('/api/invoices', $this->payload(['product_lines' => [$line]]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(["product_lines.0.{$field}"]);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function lineFields(): iterable
+    {
+        yield 'name' => ['name'];
+        yield 'quantity' => ['quantity'];
+        yield 'unit_price' => ['unit_price'];
+    }
+
+    public function testAnEmptyLineIsAFieldErrorForEachField(): void
+    {
+        $this->postJson('/api/invoices', $this->payload(['product_lines' => [[]]]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['product_lines.0.name', 'product_lines.0.quantity', 'product_lines.0.unit_price']);
     }
 
     public function testOneBadLineRejectsTheWholeInvoice(): void

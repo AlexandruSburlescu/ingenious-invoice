@@ -6,7 +6,7 @@ namespace Modules\Invoices\Infrastructure\Persistence\Eloquent;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Modules\Invoices\Domain\Entities\Invoice;
 use Modules\Invoices\Domain\Entities\ProductLine;
@@ -18,6 +18,7 @@ use Modules\Invoices\Domain\ValueObjects\InvoiceId;
 use Modules\Invoices\Domain\ValueObjects\ProductLineId;
 use Modules\Invoices\Domain\ValueObjects\Quantity;
 use Modules\Invoices\Domain\ValueObjects\UnitPrice;
+use UnexpectedValueException;
 
 /**
  * Maps the Invoice aggregate to two tables and back. Every row is rebuilt
@@ -26,7 +27,7 @@ use Modules\Invoices\Domain\ValueObjects\UnitPrice;
 final readonly class EloquentInvoiceRepository implements InvoiceRepositoryInterface
 {
     public function __construct(
-        private ConnectionInterface $connection,
+        private Connection $connection,
     ) {}
 
     public function find(InvoiceId $id): ?Invoice
@@ -42,15 +43,11 @@ final readonly class EloquentInvoiceRepository implements InvoiceRepositoryInter
      */
     public function findForUpdate(InvoiceId $id): ?Invoice
     {
-        $model = $this->invoices()->lockForUpdate()->find($id->value);
+        // The lock applies to the invoice row; its lines are read in a second, unlocked query
+        // and are protected by the invoice lock (lines only change through their invoice).
+        $model = $this->invoices()->with('productLines')->lockForUpdate()->find($id->value);
 
-        if ($model === null) {
-            return null;
-        }
-
-        $model->load('productLines');
-
-        return $this->toDomain($model);
+        return $model === null ? null : $this->toDomain($model);
     }
 
     public function save(Invoice $invoice): void
@@ -73,15 +70,16 @@ final readonly class EloquentInvoiceRepository implements InvoiceRepositoryInter
 
     public function findIdsStuckInSending(DateTimeImmutable $lastAttemptBefore, int $limit): array
     {
-        return $this->invoices()
+        return array_values($this->invoices()
             ->where('status', StatusEnum::Sending->value)
             ->where('last_send_attempt_at', '<', $lastAttemptBefore->setTimezone(new DateTimeZone('UTC')))
             ->orderBy('last_send_attempt_at')
             ->limit($limit)
             ->pluck('id')
-            ->map(static fn (string $id): InvoiceId => InvoiceId::fromString($id))
-            ->values()
-            ->all();
+            ->map(static fn (mixed $id): InvoiceId => InvoiceId::fromString(
+                is_string($id) ? $id : throw new UnexpectedValueException('Invoice id column is not a string.'),
+            ))
+            ->all());
     }
 
     /**

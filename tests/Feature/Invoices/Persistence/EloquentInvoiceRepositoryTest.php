@@ -329,6 +329,23 @@ final class EloquentInvoiceRepositoryTest extends TestCase
         self::assertNull(DB::transaction(fn () => $this->repository->findForUpdate(InvoiceId::generate())));
     }
 
+    public function testLoadingAnInvoiceTakesTwoQueriesWhateverTheNumberOfLines(): void
+    {
+        $invoice = InvoiceMother::draft(array_map(static fn (int $i): array => ["Line {$i}", 1, 1], range(1, 20)));
+        $this->repository->save($invoice);
+        $queries = 0;
+        DB::listen(static function () use (&$queries): void {
+            $queries++;
+        });
+
+        DB::transaction(fn () => $this->repository->findForUpdate($invoice->id()));
+        $afterLocked = $queries;
+        $this->repository->find($invoice->id());
+
+        self::assertSame(2, $afterLocked, 'One for the invoice, one for all its lines.');
+        self::assertSame(4, $queries);
+    }
+
     public function testFindForUpdateLoadsTheFullAggregate(): void
     {
         $invoice = InvoiceMother::draft();

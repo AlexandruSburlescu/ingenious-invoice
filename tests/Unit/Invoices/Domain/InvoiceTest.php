@@ -67,6 +67,26 @@ final class InvoiceTest extends TestCase
         Invoice::create(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), [$max, $max, $max]);
     }
 
+    public function testATotalOfExactlyPhpIntMaxIsAccepted(): void
+    {
+        $max = ProductLine::create('Max', Quantity::MAX, UnitPrice::MAX);
+        $rest = ProductLine::create('Rest', 29, 296_204_641); // 2 * (2^31-1)^2 + 29 * 296204641 = PHP_INT_MAX
+
+        $invoice = Invoice::create(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), [$max, $max, $rest]);
+
+        self::assertSame(PHP_INT_MAX, $invoice->totalPrice());
+    }
+
+    public function testATotalOfPhpIntMaxPlusOneIsRejected(): void
+    {
+        $max = ProductLine::create('Max', Quantity::MAX, UnitPrice::MAX);
+        $rest = ProductLine::create('Rest', 6, 1_431_655_765); // 8589934590: one more than the remainder
+
+        $this->expectException(InvalidInvoiceData::class);
+
+        Invoice::create(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), [$max, $max, $rest]);
+    }
+
     public function testTotalJustBelowOverflowIsAccepted(): void
     {
         $max = ProductLine::create('Max', Quantity::MAX, UnitPrice::MAX);
@@ -209,7 +229,7 @@ final class InvoiceTest extends TestCase
     public function testOnlyProductLinesAreAccepted(array $lines): void
     {
         $this->expectException(InvalidInvoiceData::class);
-        $this->expectExceptionMessage('Expected a ProductLine');
+        $this->expectExceptionMessageMatches('/^Expected a ProductLine, got [a-zA-Z\\\\]+\\.$/');
 
         Invoice::create(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), $lines);
     }
@@ -222,6 +242,13 @@ final class InvoiceTest extends TestCase
         yield 'null' => [[null]];
         yield 'other object' => [[new \stdClass]];
         yield 'mixed with a valid line' => [[ProductLine::create('Widget', 1, 1), 'oops']];
+    }
+
+    public function testTheRejectedTypeIsNamedInTheError(): void
+    {
+        $this->expectExceptionMessage('Expected a ProductLine, got stdClass.');
+
+        Invoice::create(InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), [new \stdClass]);
     }
 
     public function testAStoredTotalBeyondTheIntegerRangeFailsToLoad(): void
@@ -368,6 +395,20 @@ final class InvoiceTest extends TestCase
         $invoice->abandonSending();
     }
 
+    public function testADeliveredInvoiceIsNeverAbandonedEvenAfterEveryAttempt(): void
+    {
+        $invoice = $this->exhausted();
+        $invoice->markSentToClient();
+
+        try {
+            $invoice->abandonSending();
+            self::fail('Expected InvalidStatusTransition.');
+        } catch (InvalidStatusTransition $exception) {
+            self::assertStringContainsString('from [sent-to-client] to [draft]', $exception->getMessage());
+            self::assertSame(StatusEnum::SentToClient, $invoice->status());
+        }
+    }
+
     public function testDeliveryAfterRetriesKeepsTheAttemptHistory(): void
     {
         $invoice = InvoiceMother::sending();
@@ -383,6 +424,10 @@ final class InvoiceTest extends TestCase
     public function testInconsistentAttemptStateFailsToLoad(StatusEnum $status, int $attempts, bool $hasTime): void
     {
         $this->expectException(InvalidInvoiceData::class);
+        $this->expectExceptionMessageMatches(
+            "/^Inconsistent invoice state: \\[{$status->value}\\] invoice \\[[0-9a-f-]{36}\\] has {$attempts} send attempt\\(s\\)"
+            .($hasTime ? '' : ' and no attempt time').'\\.$/',
+        );
 
         Invoice::reconstitute(
             InvoiceId::generate(), new CustomerName('X'), new CustomerEmail('x@example.com'), $status,

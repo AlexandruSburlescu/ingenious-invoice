@@ -35,7 +35,7 @@ final class RequestFingerprintTest extends TestCase
     {
         $hashes = array_map(
             fn (string $body): string => RequestFingerprint::hash($this->request('POST', '/api/invoices/x/send', $body)),
-            ['', '{}', '[]', " { } \n"],
+            ['', '{}', '[]', " { } \n", '   ', "\n\t"],
         );
 
         self::assertCount(1, array_unique($hashes));
@@ -60,6 +60,23 @@ final class RequestFingerprintTest extends TestCase
         yield 'integer vs float' => [['POST', '/api/invoices', '{"customer_name":"Jane","product_lines":[{"name":"A"},{"name":"B"}],"qty":2.0}']];
         yield 'integer vs string' => [['POST', '/api/invoices', '{"customer_name":"Jane","product_lines":[{"name":"A"},{"name":"B"}],"qty":"2"}']];
         yield 'other path' => [['POST', '/api/other', '{"customer_name":"Jane","product_lines":[{"name":"A"},{"name":"B"}],"qty":2}']];
+    }
+
+    public function testPathAndBodyCannotBleedIntoEachOther(): void
+    {
+        // Without a separator, "api/x" + "1" and "api/x1" + "" would hash identically.
+        self::assertNotSame(
+            RequestFingerprint::hash($this->request('POST', '/api/x', '1')),
+            RequestFingerprint::hash($this->request('POST', '/api/x1', '')),
+        );
+    }
+
+    public function testANonJsonBodyIsComparedByteForByte(): void
+    {
+        $a = $this->request('POST', '/api/x', 'name=Jane&qty=2');
+
+        self::assertSame(RequestFingerprint::hash($a), RequestFingerprint::hash($this->request('POST', '/api/x', 'name=Jane&qty=2')));
+        self::assertNotSame(RequestFingerprint::hash($a), RequestFingerprint::hash($this->request('POST', '/api/x', 'qty=2&name=Jane')));
     }
 
     #[DataProvider('keys')]

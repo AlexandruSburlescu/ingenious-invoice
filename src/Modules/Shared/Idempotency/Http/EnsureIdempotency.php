@@ -39,6 +39,9 @@ final readonly class EnsureIdempotency
         private IdempotencyKeyStore $store,
     ) {}
 
+    /**
+     * @param  Closure(Request): Response  $next
+     */
     public function handle(Request $request, Closure $next): Response
     {
         if (! $request->headers->has(self::HEADER)) {
@@ -73,6 +76,9 @@ final readonly class EnsureIdempotency
             && preg_match('/\A[\x21-\x7E]+\z/', $key) === 1;
     }
 
+    /**
+     * @param  Closure(Request): Response  $next
+     */
     private function run(Request $request, Closure $next, string $scope, string $key): Response
     {
         try {

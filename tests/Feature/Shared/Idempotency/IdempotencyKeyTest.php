@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Modules\Invoices\Application\Commands\CreateInvoiceHandler;
+use Modules\Shared\Idempotency\Claim;
 use Modules\Shared\Idempotency\IdempotencyKeyStore;
 use Modules\Shared\Idempotency\RequestFingerprint;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -190,6 +191,21 @@ final class IdempotencyKeyTest extends InvoiceFeatureTestCase
         $this->assertDatabaseHas('idempotency_keys', ['key_hash' => IdempotencyKeyStore::hashKey(self::KEY), 'status' => 'completed']);
     }
 
+    public function testATakenOverKeyIsLockedAgainSoASecondRetryWaits(): void
+    {
+        $this->startedElsewhere(secondsAgo: 120);
+        $store = $this->app->make(IdempotencyKeyStore::class);
+        $request = Request::create('/api/invoices', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode($this->payload(), JSON_THROW_ON_ERROR));
+        $scope = RequestFingerprint::scope($request);
+        $hash = RequestFingerprint::hash($request);
+
+        [$first] = $store->claim($scope, self::KEY, $hash);
+        [$second] = $store->claim($scope, self::KEY, $hash);
+
+        self::assertSame(Claim::Acquired, $first, 'The crashed request is taken over.');
+        self::assertSame(Claim::InProgress, $second, 'The takeover holds the key: no second run.');
+    }
+
     public function testACrashedKeyCannotBeTakenOverByADifferentRequest(): void
     {
         $this->startedElsewhere(secondsAgo: 120, body: $this->payload(['customer_name' => 'Original']));
@@ -294,7 +310,7 @@ final class IdempotencyKeyTest extends InvoiceFeatureTestCase
     {
         $this->postWithKey('/api/invoices', $this->payload(), $key)
             ->assertBadRequest()
-            ->assertJsonStructure(['message']);
+            ->assertExactJson(['message' => 'The Idempotency-Key header must be 1-255 printable ASCII characters.']);
 
         $this->assertDatabaseCount('invoices', 0);
     }

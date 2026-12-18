@@ -81,7 +81,7 @@ final class MarkInvoiceDeliveredHandlerTest extends HandlerTestCase
         self::assertSame(DeliveryOutcome::UnknownInvoice, $this->deliver($reference));
         self::assertSame(0, $this->transactions->started);
         self::assertSame(['info'], $this->logger->levels());
-        self::assertSame($reference, $this->logger->records[0]['context']['invoice_id']);
+        self::assertSame(['invoice_id' => $reference, 'outcome' => 'unknown-invoice'], $this->logger->records[0]['context']);
     }
 
     /** @return iterable<string, array{string}> */

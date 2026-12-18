@@ -12,7 +12,6 @@ use Modules\Invoices\Application\Commands\SendInvoiceHandler;
 use Modules\Invoices\Application\Queries\GetInvoiceHandler;
 use Modules\Invoices\Application\Queries\GetInvoiceQuery;
 use Modules\Invoices\Domain\Exceptions\InvalidInvoiceData;
-use Modules\Invoices\Domain\Exceptions\InvalidStatusTransition;
 use Modules\Invoices\Domain\Exceptions\InvoiceNotFound;
 use Modules\Invoices\Domain\Exceptions\InvoiceNotReadyToSend;
 use Modules\Invoices\Presentation\Http\Requests\CreateInvoiceRequest;
@@ -60,6 +59,7 @@ final readonly class InvoiceController
 
     /**
      * Domain outcomes -> HTTP status codes. Anything else is a real error (500).
+     * (No 409: a repeated send is idempotent, so no status conflict reaches HTTP.)
      *
      * @param  Closure(): JsonResponse  $action
      */
@@ -69,8 +69,6 @@ final readonly class InvoiceController
             return $action();
         } catch (InvoiceNotFound $exception) {
             return $this->error($exception->getMessage(), Response::HTTP_NOT_FOUND);
-        } catch (InvalidStatusTransition $exception) {
-            return $this->error($exception->getMessage(), Response::HTTP_CONFLICT);
         } catch (InvoiceNotReadyToSend|InvalidInvoiceData $exception) {
             return $this->error($exception->getMessage(), Response::HTTP_UNPROCESSABLE_ENTITY);
         }
