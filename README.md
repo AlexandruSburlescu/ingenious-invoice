@@ -1,68 +1,117 @@
-## Invoice Structure:
+# Invoice module
 
-The invoice should contain the following fields:
-* **Invoice ID**: Auto-generated during creation.
-* **Invoice Status**: Possible states include `draft,` `sending,` and `sent-to-client`.
-* **Customer Name** 
-* **Customer Email** 
-* **Invoice Product Lines**, each with:
-  * **Product Name**
-  * **Quantity**: Integer, must be positive. 
-  * **Unit Price**: Integer, must be positive.
-  * **Total Unit Price**: Calculated as Quantity x Unit Price. 
-* **Total Price**: Sum of all Total Unit Prices.
+An Invoice module for the Ingenious.Build take-home: create, view and send invoices, with delivery confirmed by the notification provider's webhook. Laravel 13, PHP 8.5, Domain-Driven Design.
 
-## Required Endpoints:
+- The original task: [docs/TASK.md](docs/TASK.md)
+- Every decision, step by step, with the bugs found along the way: [docs/DECISIONS.md](docs/DECISIONS.md)
 
-1. **View Invoice**: Retrieve invoice data in the format above.
-2. **Create Invoice**: Initialize a new invoice.
-3. **Send Invoice**: Handle the sending of an invoice.
+## Quick start
 
-## Functional Requirements:
+```bash
+./start.sh                                   # the provided Docker setup, unchanged
+docker compose exec app php artisan test     # 431 tests, in-memory SQLite
+docker compose exec app php artisan schedule:work   # runs the send-retry job (see below)
+```
 
-### Invoice Criteria:
+The suite also passes on MySQL 8.4: set `DB_CONNECTION=mysql` and the usual `DB_*` variables.
 
-* An invoice can only be created in `draft` status. 
-* An invoice can be created with empty product lines. 
-* An invoice can only be sent if it is in `draft` status. 
-* An invoice can only be marked as `sent-to-client` if its current status is `sending`. 
-* To be sent, an invoice must contain product lines with both quantity and unit price as positive integers greater than **zero**.
+**The retry job needs Laravel's scheduler.** `invoices:retry-stuck-sending` runs every minute and `idempotency:prune` daily. The provided Docker setup doesn't start a scheduler, so run `schedule:work` (or a cron entry for `schedule:run`) in production.
 
-### Invoice Sending Workflow:
+## API
 
-* **Send an email notification** to the customer using the `NotificationFacade`. 
-  * The email's subject and message may be hardcoded or customized as needed. 
-  * Change the **Invoice Status** to `sending` when the invoice is sent.
+All responses are JSON and wrapped in `{"data": …}`, including errors, whatever the `Accept` header says.
 
-### Delivery:
+| Method | Path | Success | Errors |
+|---|---|---|---|
+| `POST` | `/api/invoices` | `201` + `Location` | `422` invalid input |
+| `GET` | `/api/invoices/{id}` | `200` | `404` |
+| `POST` | `/api/invoices/{id}/send` | `202` first send, `200` repeat | `404`, `422` no lines |
+| `GET` | `/api/notification/hook/delivered/{id}` | `204` | `500` only on infrastructure failure |
 
-* Upon successful delivery by the Dummy notification provider:
-  * The **Notification Module** triggers a `WebhookDeliveredEvent` via webhook.
-  * The **Invoice Module** listens for and captures this event.
-  * The **Invoice Status** is updated from `sending` to `sent-to-client`.
-  * **Note**: This transition requires that the invoice is currently in the `sending` status.
+```http
+POST /api/invoices
+Idempotency-Key: 3f1c…            (optional)
 
-## Technical Requirements:
+{"customer_name": "Jane Doe", "customer_email": "jane@example.com",
+ "product_lines": [{"name": "Consulting", "quantity": 3, "unit_price": 1333}]}
+```
 
-* **Preferred Approach**: Domain-Driven Design (DDD) is preferred for this project. If you have experience with DDD, please feel free to apply this methodology. However, if you are more comfortable with another approach, you may choose an alternative structure.
-* **Alternative Submission**: If you have a different, comparable project or task that showcases your skills, you may submit that instead of creating this task.
-* **Tests**: Core invoice logic must be covered by tests. Choose the testing strategy that best demonstrates the correctness of your solution.
-* **Process Summary (required)**: Please briefly describe your process: the main decisions you made, the trade-offs you considered, and where and how you used AI. This helps us understand your architectural thinking and how you work with AI tools. Include it with your submission, for example as a README file.
+```json
+{"data": {"id": "9b2e…", "status": "draft", "customer_name": "Jane Doe",
+  "customer_email": "jane@example.com",
+  "product_lines": [{"name": "Consulting", "quantity": 3, "unit_price": 1333, "total_unit_price": 3999}],
+  "total_price": 3999}}
+```
 
-## Evaluation Criteria
+Amounts are integers in minor units. Both `POST` endpoints accept an optional `Idempotency-Key` header: a retry with the same key replays the first response (with `Idempotent-Replayed: true`) instead of running again.
 
-We look at the overall shape of the solution, not a checklist. In particular:
-* Architecture, separation of concerns, and clarity of module boundaries.
-* How the solution would work in a larger application with more modules.
-* Testing strategy: what you chose to test and why.
-* How the send/deliver workflow behaves when things do not go as expected: where it can fail and how it recovers.
-* The process summary: how you explain your decisions and trade-offs, and how you used AI.
+## Process summary
 
-## Note on the Notification Module:
+### Architecture and module boundaries
 
-The Notification module included in this repository is a minimal, mock integration example. It is intentionally simple and should not be treated as a reference for DDD structure or for the expected invoice design.
+The module lives in `src/Modules/Invoices` in four layers: **Domain** (the `Invoice` aggregate, value objects, status rules), **Application** (one handler per use case, plus ports), **Infrastructure** (Eloquent, the notifier adapter, the webhook listener, the service provider) and **Presentation** (controller, request validation, resource).
 
-## Setup Instructions:
+- The `Invoice` aggregate owns every rule in the task. Invalid lines can't be constructed, the status can only change through aggregate methods, and totals are computed, never stored.
+- Domain and Application don't import Laravel. Architecture tests fail the build if they do.
+- Eloquent models stay in Infrastructure. A repository maps rows to the aggregate and back, so the domain never sees the database.
+- Only one adapter class knows the Notifications module's API types. A test checks that nothing else in Invoices references Notifications, and that Notifications never references Invoices.
 
-* Start the project by running `./start.sh`.
-* To access the container environment, use: `docker compose exec app bash`.
+### In a larger application
+
+- Each module has one service provider as its only wiring point. Adding a module means adding one provider.
+- Modules talk through ports and events, not each other's classes, and the boundary tests keep it that way.
+- Concerns shared by every module go in a small `Shared` module that knows no other module. The Idempotency-Key middleware lives there, and any endpoint opts in with `->middleware('idempotent')`.
+- Bindings are scoped per request or job, so they are safe under Octane or a queue worker.
+
+### Testing strategy
+
+I tested the rules where they live and the risky parts against a real database:
+
+- **Unit:** the domain rules and every handler path, using in-memory fakes that behave like a database (they copy, roll back on failure and refuse a lock outside a transaction). The fakes are tested too.
+- **Integration:** persistence, locking, migrations, wiring and HTTP against real SQLite. The whole suite also runs on MySQL 8.4, which caught two bugs SQLite hid (a migration that couldn't roll back, and case-insensitive key collisions).
+- **End to end:** one test walks a single invoice through everything: an idempotent create retry, a send while the provider is down, the retry job, a duplicate webhook, and exactly one email in the end.
+
+To check the tests themselves I used three tools locally. They are **not committed**, to keep the submission's dependencies unchanged:
+
+- **Larastan** at max level: 0 errors (it found one real bug).
+- **Xdebug coverage:** 100% of lines in Invoices and Shared.
+- **Infection mutation testing:** 97% (544 mutants; the 15 survivors make no difference to behaviour).
+
+Mutation testing found five real gaps, all fixed, and each fix has a test.
+
+`composer update` within the existing constraints took `composer audit` from 83 advisories to 0.
+
+### When send/deliver goes wrong
+
+Sending commits `sending` first, then calls the provider **outside** the transaction. Once the user presses send, the system owns delivery and the status never goes backwards on its own.
+
+| What happens | How it recovers |
+|---|---|
+| Provider is down or times out | `202`, the invoice stays `sending`, and the retry job re-sends 15 minutes after the last attempt |
+| Process crashes between commit and provider call | Same: the invoice is still `sending`, so the retry job picks it up |
+| Webhook never arrives | Same timer: after 15 minutes the email is re-sent |
+| 5 attempts with no confirmation | Back to `draft`, logged as critical for a human |
+| Two sends at once, or a double click | A row lock serialises them: one sends, the other gets `200` with no email |
+| Two retry jobs overlap | Each retry is claimed under the row lock before sending |
+| Client retries a create after a timeout | `Idempotency-Key` replays the first response: no second invoice |
+| Duplicate, unknown, draft or malformed webhook | Logged and answered `204`; retrying can't help, so the provider shouldn't retry |
+| Database down during the webhook | `500`, so the provider retries; the listener is synchronous |
+
+Delivery is **at least once**. The invoice id is the provider reference, so a provider can de-duplicate; exactly once isn't possible without the provider's help.
+
+### Trade-offs and known limitations
+
+- **No outbox table.** The invoice row in `sending` is the outbox entry. That's simpler, but it ties retries to this table.
+- **Synchronous webhook listener.** The `204` is sent only after the status is committed. A queue would be faster, but it would acknowledge before the work is done.
+- **Idempotency takeover after 60 seconds.** An in-progress key older than that is treated as a crashed request. A request genuinely running longer could be taken over, but PHP's default limit is 30 seconds.
+- **Idempotent replays return the original response.** A replay of a send can show `sending` after the invoice has been delivered. This is by design: it's the response to that request.
+- **Totals can reach `PHP_INT_MAX`.** Values above 2^53 lose precision in JavaScript clients.
+- **Saving costs about 2 queries per line.** That's fine with the 100-line limit.
+- **Changes to the provided code:** `ext-intl` for international emails, a PHP 8.5 deprecation fix in `config/database.php`, JSON-only errors for `/api/*`, and no trailing-slash redirect for `/api/` in `.htaccess`.
+
+### How I used AI
+
+- Grok mapped the repository and wrote a handoff brief.
+- I used Claude to build the module. The first attempt built everything at once; I stopped it, kept it on a separate branch for comparison, and rebuilt one step at a time: domain, use cases, storage, wiring, endpoints, failure handling, idempotency, and a full review.
+- Each step was a pull request that I reviewed before merging, and the design decisions were mine at each step: for example keeping the invoice in `sending` instead of reverting it, retrying every 15 minutes up to 5 attempts, and adding the Idempotency-Key header.
+- After each step I went back over the tests. Those reviews found real gaps: product line boundaries, missing handler paths, nested transactions, a validation trap where `min:1` compared string length, and a redirect to `/` for clients without `Accept: application/json`.
