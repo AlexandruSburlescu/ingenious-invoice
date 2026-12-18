@@ -15,6 +15,9 @@ use JsonException;
  * Who owns a key is decided by the unique (scope, key_hash) index: two simultaneous
  * requests cannot both insert it, so exactly one runs.
  */
+/**
+ * @phpstan-type KeyRow object{id: int, request_hash: string, status: string, locked_at: string, expires_at: string, response_status: int|string|null, response_headers: string|null, response_body: string|null}
+ */
 final readonly class IdempotencyKeyStore
 {
     /** Keys are remembered this long, like Stripe. */
@@ -50,6 +53,7 @@ final readonly class IdempotencyKeyStore
                 return [Claim::Acquired, null];
             }
 
+            /** @var KeyRow|null $row */
             $row = $this->table()->where('scope', $scope)->where('key_hash', self::hashKey($key))->lockForUpdate()->first();
 
             if ($row === null || CarbonImmutable::parse($row->expires_at, 'UTC')->lessThanOrEqualTo($now)) {
@@ -117,6 +121,9 @@ final readonly class IdempotencyKeyStore
         return $this->connection->table('idempotency_keys');
     }
 
+    /**
+     * @param  KeyRow  $row
+     */
     private function toResponse(object $row): StoredResponse
     {
         try {

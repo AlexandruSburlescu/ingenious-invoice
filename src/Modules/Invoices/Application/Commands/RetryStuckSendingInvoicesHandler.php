@@ -47,7 +47,7 @@ final readonly class RetryStuckSendingInvoicesHandler
 
         foreach ($this->invoices->findIdsStuckInSending($cutoff, $command->limit) as $id) {
             try {
-                [$decision, $invoice] = $this->claim($id, $cutoff, $now);
+                $claimed = $this->claim($id, $cutoff, $now);
             } catch (Throwable $exception) {
                 $failed++;
                 $this->logger->error('Could not claim an invoice stuck in sending; will try again next run.', [
@@ -58,13 +58,13 @@ final readonly class RetryStuckSendingInvoicesHandler
                 continue;
             }
 
-            if ($decision === 'skip') {
+            if ($claimed === RetryClaim::Skip) {
                 $skipped++;
 
                 continue;
             }
 
-            if ($decision === 'abandoned') {
+            if ($claimed === RetryClaim::Abandoned) {
                 $abandoned++;
                 $this->logger->critical('Invoice was never confirmed after every send attempt; back to draft for a human.', [
                     'invoice_id' => $id->value,
@@ -75,17 +75,17 @@ final readonly class RetryStuckSendingInvoicesHandler
             }
 
             try {
-                $this->notifier->notifyInvoiceSent($invoice);
+                $this->notifier->notifyInvoiceSent($claimed);
                 $retried++;
                 $this->logger->info('Re-sent invoice stuck in sending.', [
                     'invoice_id' => $id->value,
-                    'attempt' => $invoice->sendAttempts(),
+                    'attempt' => $claimed->sendAttempts(),
                 ]);
             } catch (Throwable $exception) {
                 $failed++;
                 $this->logger->error('Re-sending invoice failed; will try again next run.', [
                     'invoice_id' => $id->value,
-                    'attempt' => $invoice->sendAttempts(),
+                    'attempt' => $claimed->sendAttempts(),
                     'exception' => $exception,
                 ]);
             }
@@ -99,11 +99,11 @@ final readonly class RetryStuckSendingInvoicesHandler
      * since it was listed) and records the next attempt, or abandons it when
      * every attempt is used.
      *
-     * @return array{'retry'|'abandoned'|'skip', ?Invoice}
+     * @return Invoice|RetryClaim the claimed invoice to re-send, or why there is nothing to send
      */
-    private function claim(InvoiceId $id, DateTimeImmutable $cutoff, DateTimeImmutable $now): array
+    private function claim(InvoiceId $id, DateTimeImmutable $cutoff, DateTimeImmutable $now): Invoice|RetryClaim
     {
-        return $this->transactions->transactional(function () use ($id, $cutoff, $now): array {
+        return $this->transactions->transactional(function () use ($id, $cutoff, $now): Invoice|RetryClaim {
             $invoice = $this->invoices->findForUpdate($id);
 
             if (
@@ -111,20 +111,20 @@ final readonly class RetryStuckSendingInvoicesHandler
                 || $invoice->lastSendAttemptAt() === null
                 || $invoice->lastSendAttemptAt() >= $cutoff
             ) {
-                return ['skip', null];
+                return RetryClaim::Skip;
             }
 
             if (! $invoice->hasSendAttemptsLeft()) {
                 $invoice->abandonSending();
                 $this->invoices->save($invoice);
 
-                return ['abandoned', null];
+                return RetryClaim::Abandoned;
             }
 
             $invoice->recordSendAttempt($now);
             $this->invoices->save($invoice);
 
-            return ['retry', $invoice];
+            return $invoice;
         });
     }
 }

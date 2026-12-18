@@ -28,6 +28,9 @@ final class Invoice
     /** Hand-over attempts (the first send included) before a human has to look at it. */
     public const int MAX_SEND_ATTEMPTS = 5;
 
+    /** Lines never change after creation, so the total is computed (and range-checked) once. */
+    private readonly int $totalPrice;
+
     /**
      * @param  list<ProductLine>  $productLines
      */
@@ -40,27 +43,19 @@ final class Invoice
         private int $sendAttempts,
         private ?DateTimeImmutable $lastSendAttemptAt,
     ) {
-        foreach ($productLines as $line) {
-            if (! $line instanceof ProductLine) {
-                throw InvalidInvoiceData::notAProductLine($line);
-            }
-        }
-
         // Only a draft may be empty: an invoice can only leave draft with lines.
         if ($status !== StatusEnum::Draft && $productLines === []) {
             throw InvalidInvoiceData::inconsistentState("[{$status->value}] invoice [{$id}] has no product lines");
         }
 
         $this->assertConsistentSendAttempts();
-
-        // Fail at the boundary rather than on the first read.
-        $this->totalPrice();
+        $this->totalPrice = self::sum($productLines);
     }
 
     /**
      * A new invoice always starts as a draft, whatever the caller wanted.
      *
-     * @param  list<ProductLine>  $productLines  may be empty
+     * @param  array<mixed>  $productLines  ProductLine objects; may be empty
      */
     public static function create(
         InvoiceId $id,
@@ -68,7 +63,7 @@ final class Invoice
         CustomerEmail $customerEmail,
         array $productLines,
     ): self {
-        return new self($id, $customerName, $customerEmail, StatusEnum::Draft, array_values($productLines), 0, null);
+        return new self($id, $customerName, $customerEmail, StatusEnum::Draft, self::validLines($productLines), 0, null);
     }
 
     /**
@@ -76,7 +71,7 @@ final class Invoice
      * invariants apply: corrupt or inconsistent rows fail loudly instead of
      * turning into a half-valid invoice.
      *
-     * @param  list<ProductLine>  $productLines
+     * @param  array<mixed>  $productLines  ProductLine objects
      */
     public static function reconstitute(
         InvoiceId $id,
@@ -87,7 +82,7 @@ final class Invoice
         int $sendAttempts = 0,
         ?DateTimeImmutable $lastSendAttemptAt = null,
     ): self {
-        return new self($id, $customerName, $customerEmail, $status, array_values($productLines), $sendAttempts, $lastSendAttemptAt);
+        return new self($id, $customerName, $customerEmail, $status, self::validLines($productLines), $sendAttempts, $lastSendAttemptAt);
     }
 
     /**
@@ -181,18 +176,7 @@ final class Invoice
 
     public function totalPrice(): int
     {
-        $total = 0;
-
-        foreach ($this->productLines as $line) {
-            $total += $line->totalUnitPrice();
-
-            // PHP silently turns an overflowing int into a float.
-            if (! is_int($total)) {
-                throw InvalidInvoiceData::totalOverflow();
-            }
-        }
-
-        return $total;
+        return $this->totalPrice;
     }
 
     public function id(): InvoiceId
@@ -231,6 +215,47 @@ final class Invoice
     public function productLines(): array
     {
         return $this->productLines;
+    }
+
+    /**
+     * PHP arrays are untyped, so the element type is checked at runtime.
+     *
+     * @param  array<mixed>  $lines
+     * @return list<ProductLine>
+     */
+    private static function validLines(array $lines): array
+    {
+        $valid = [];
+
+        foreach ($lines as $line) {
+            if (! $line instanceof ProductLine) {
+                throw InvalidInvoiceData::notAProductLine($line);
+            }
+
+            $valid[] = $line;
+        }
+
+        return $valid;
+    }
+
+    /**
+     * Checked before each addition: PHP would otherwise silently turn an overflowing int into a float.
+     *
+     * @param  list<ProductLine>  $lines
+     */
+    private static function sum(array $lines): int
+    {
+        $total = 0;
+
+        foreach ($lines as $line) {
+            if ($line->totalUnitPrice() > PHP_INT_MAX - $total) {
+                throw InvalidInvoiceData::totalOverflow();
+            }
+
+            $total += $line->totalUnitPrice();
+        }
+
+        return $total;
     }
 
     /**
