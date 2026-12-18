@@ -237,6 +237,37 @@ final class CreateInvoiceTest extends InvoiceFeatureTestCase
         $this->assertDatabaseCount('invoices', 0);
     }
 
+    public function testExactlyOneHundredLinesAreAccepted(): void
+    {
+        $this->postJson('/api/invoices', $this->payload([
+            'product_lines' => array_fill(0, 100, ['name' => 'W', 'quantity' => 1, 'unit_price' => 1]),
+        ]))->assertCreated()->assertJsonCount(100, 'data.product_lines')->assertJsonPath('data.total_price', 100);
+    }
+
+    public function testNullProductLinesAreRejectedNotTreatedAsEmpty(): void
+    {
+        $this->postJson('/api/invoices', $this->payload(['product_lines' => null]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['product_lines']);
+    }
+
+    /**
+     * HTML forms send every value as text, so "2" is not an integer: this API is JSON-only.
+     */
+    public function testAFormEncodedPostIsACleanValidationErrorNotACrash(): void
+    {
+        $this->post('/api/invoices', [
+            'customer_name' => 'Jane',
+            'customer_email' => 'jane@example.com',
+            'product_lines' => [['name' => 'Widget', 'quantity' => '2', 'unit_price' => '100']],
+        ])
+            ->assertUnprocessable()
+            ->assertHeader('Content-Type', 'application/json')
+            ->assertJsonValidationErrors(['product_lines.0.quantity', 'product_lines.0.unit_price']);
+
+        $this->assertDatabaseCount('invoices', 0);
+    }
+
     public function testOneBadLineRejectsTheWholeInvoice(): void
     {
         $this->postJson('/api/invoices', $this->payload([

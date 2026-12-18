@@ -30,6 +30,20 @@ final class SendInvoiceTest extends InvoiceFeatureTestCase
         self::assertStringContainsString('3999', $notification->message);
     }
 
+    public function testARequestBodyCannotChangeWhatIsSentOrTheStatus(): void
+    {
+        $id = $this->createInvoice();
+
+        $this->postJson("/api/invoices/{$id}/send", [
+            'status' => 'sent-to-client',
+            'customer_email' => 'attacker@example.com',
+            'total_price' => 1,
+        ])->assertAccepted()->assertJsonPath('data.status', 'sending')->assertJsonPath('data.total_price', 3999);
+
+        self::assertSame('jane@example.com', $this->notifications->sent[0]->toEmail);
+        $this->getJson("/api/invoices/{$id}")->assertJsonPath('data.customer_email', 'jane@example.com');
+    }
+
     public function testInvoiceWithoutLinesCannotBeSent(): void
     {
         $id = $this->createInvoice(['product_lines' => []]);
