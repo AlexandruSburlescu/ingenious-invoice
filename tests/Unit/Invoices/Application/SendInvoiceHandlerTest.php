@@ -63,6 +63,7 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         self::assertSame(1, $this->reloaded($invoice)->sendAttempts());
         self::assertEquals($this->clock->now(), $this->reloaded($invoice)->lastSendAttemptAt());
         self::assertSame(['info'], $this->logger->levels());
+        self::assertSame(['invoice_id' => $invoice->id()->value], $this->logger->records[0]['context']);
     }
 
     public function testStatusIsCommittedBeforeTheNotifierIsCalled(): void
@@ -129,6 +130,7 @@ final class SendInvoiceHandlerTest extends HandlerTestCase
         self::assertSame($saves, $this->invoices->saves);
         self::assertSame($attempts, $this->reloaded($invoice)->sendAttempts());
         self::assertSame(['info'], $this->logger->levels());
+        self::assertSame(['invoice_id' => $invoice->id()->value], $this->logger->records[0]['context']);
     }
 
     /** @return iterable<string, array{Invoice, string}> */

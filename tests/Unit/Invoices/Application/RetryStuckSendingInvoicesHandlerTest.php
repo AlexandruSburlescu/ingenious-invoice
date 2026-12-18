@@ -168,6 +168,56 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
         self::assertSame(2, $this->reloaded($stuck)->sendAttempts());
     }
 
+    public function testASkippedInvoiceDoesNotStopTheRestOfTheRun(): void
+    {
+        $delivered = $this->sendingSince(40);
+        $next = $this->sendingSince(30);
+        $this->invoices->afterListingStuck = fn () => $this->deliver($delivered);
+
+        $report = $this->retry();
+
+        self::assertSame(1, $report->skipped);
+        self::assertSame(1, $report->retried);
+        self::assertSame([$next->id()->value], $this->notifier->sent);
+    }
+
+    public function testAnAbandonedInvoiceDoesNotStopTheRestOfTheRun(): void
+    {
+        $exhausted = InvoiceMother::sending($this->clock->now()->modify('-2 hours'));
+        while ($exhausted->hasSendAttemptsLeft()) {
+            $exhausted->recordSendAttempt($this->clock->now()->modify('-1 hour'));
+        }
+        $this->invoices->save($exhausted);
+        $next = $this->sendingSince(30);
+
+        $report = $this->retry();
+
+        self::assertSame(1, $report->abandoned);
+        self::assertSame(1, $report->retried);
+        self::assertSame([$next->id()->value], $this->notifier->sent);
+    }
+
+    public function testAnInvoiceDeletedBetweenListingAndClaimingIsSkippedNotACrash(): void
+    {
+        $stuck = $this->sendingSince(16);
+        $this->invoices->afterListingStuck = fn () => $this->invoices->forget($stuck->id());
+
+        $report = $this->retry();
+
+        self::assertSame(1, $report->skipped);
+        self::assertSame(0, $report->failed);
+    }
+
+    public function testASuccessfulRetryIsLoggedWithTheInvoiceAndAttempt(): void
+    {
+        $stuck = $this->sendingSince(16);
+
+        $this->retry();
+
+        self::assertSame(['info'], $this->logger->levels());
+        self::assertSame(['invoice_id' => $stuck->id()->value, 'attempt' => 2], $this->logger->records[0]['context']);
+    }
+
     public function testAnInvoiceDeliveredBetweenListingAndClaimingIsSkipped(): void
     {
         $stuck = $this->sendingSince(16);
@@ -209,7 +259,9 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
         self::assertSame(4, count($this->notifier->sent), '4 retries after the original attempt.');
         self::assertSame(StatusEnum::Draft, $this->reloaded($invoice)->status());
         self::assertSame(0, $this->reloaded($invoice)->sendAttempts());
-        self::assertTrue($this->logger->hasLevel('critical'));
+        $critical = array_values(array_filter($this->logger->records, static fn (array $r): bool => $r['level'] === 'critical'));
+        self::assertCount(1, $critical);
+        self::assertSame(['invoice_id' => $invoice->id()->value, 'attempts' => Invoice::MAX_SEND_ATTEMPTS], $critical[0]['context']);
     }
 
     public function testTheLastAttemptGetsItsFullFifteenMinutesBeforeGivingUp(): void
@@ -287,7 +339,9 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
         self::assertSame(1, $report->failed);
         self::assertSame(StatusEnum::Sending, $this->reloaded($stuck)->status());
         self::assertSame(2, $this->reloaded($stuck)->sendAttempts(), 'The attempt counts even though it failed.');
-        self::assertTrue($this->logger->hasLevel('error'));
+        self::assertSame(['error'], $this->logger->levels());
+        self::assertSame($stuck->id()->value, $this->logger->records[0]['context']['invoice_id']);
+        self::assertSame(2, $this->logger->records[0]['context']['attempt']);
     }
 
     public function testOneFailingInvoiceDoesNotStopTheOthers(): void
@@ -301,6 +355,10 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
         self::assertSame(1, $report->failed);
         self::assertSame(1, $report->retried);
         self::assertSame([$second->id()->value], $this->notifier->sent);
+        $errors = array_values(array_filter($this->logger->records, static fn (array $r): bool => $r['level'] === 'error'));
+        self::assertCount(1, $errors);
+        self::assertArrayHasKey('invoice_id', $errors[0]['context']);
+        self::assertInstanceOf(RuntimeException::class, $errors[0]['context']['exception']);
     }
 
     public function testOldestFirstAndRespectsTheLimit(): void
@@ -313,6 +371,22 @@ final class RetryStuckSendingInvoicesHandlerTest extends HandlerTestCase
 
         self::assertSame(1, $report->retried);
         self::assertSame([$oldest->id()->value], $this->notifier->sent);
+    }
+
+    public function testTheSmallestValidArgumentsAreAccepted(): void
+    {
+        $command = new RetryStuckSendingInvoicesCommand(1, 1);
+
+        self::assertSame(1, $command->retryAfterSeconds);
+        self::assertSame(1, $command->limit);
+    }
+
+    public function testDefaultsAreFifteenMinutesAndOneHundredInvoices(): void
+    {
+        $command = new RetryStuckSendingInvoicesCommand;
+
+        self::assertSame(900, $command->retryAfterSeconds);
+        self::assertSame(100, $command->limit);
     }
 
     #[DataProvider('invalidArguments')]

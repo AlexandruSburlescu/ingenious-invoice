@@ -158,6 +158,37 @@ final class ValueObjectsTest extends TestCase
         new CustomerEmail($email);
     }
 
+    /**
+     * The local part has 10 two-byte "ș": the address is 10 bytes longer than it is
+     * characters long, and otherwise perfectly valid.
+     */
+    private static function unicodeEmailOfBytes(int $bytes): string
+    {
+        $domainLength = $bytes - 75; // local part: 64 characters, 74 bytes; plus "@"
+        $domain = str_repeat('b', 63).'.'.str_repeat('c', 63).'.'.str_repeat('d', $domainLength - 132).'.com';
+
+        return str_repeat('ș', 10).str_repeat('a', 54).'@'.$domain;
+    }
+
+    public function testCustomerEmailAcceptsAUnicodeAddressOf254Octets(): void
+    {
+        $email = self::unicodeEmailOfBytes(254);
+        self::assertSame(254, strlen($email));
+
+        self::assertSame($email, (new CustomerEmail($email))->value);
+    }
+
+    public function testCustomerEmailLengthIsCountedInOctetsLikeTheRfc(): void
+    {
+        $email = self::unicodeEmailOfBytes(255);
+        self::assertSame(255, strlen($email));
+        self::assertSame(245, mb_strlen($email), 'Only 245 characters: a character count would let it through.');
+
+        $this->expectException(InvalidInvoiceData::class);
+
+        new CustomerEmail($email);
+    }
+
     #[DataProvider('invalidEmails')]
     public function testCustomerEmailRejectsInvalidValues(string $value): void
     {

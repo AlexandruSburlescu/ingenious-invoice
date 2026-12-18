@@ -43,15 +43,11 @@ final readonly class EloquentInvoiceRepository implements InvoiceRepositoryInter
      */
     public function findForUpdate(InvoiceId $id): ?Invoice
     {
-        $model = $this->invoices()->lockForUpdate()->find($id->value);
+        // The lock applies to the invoice row; its lines are read in a second, unlocked query
+        // and are protected by the invoice lock (lines only change through their invoice).
+        $model = $this->invoices()->with('productLines')->lockForUpdate()->find($id->value);
 
-        if ($model === null) {
-            return null;
-        }
-
-        $model->load('productLines');
-
-        return $this->toDomain($model);
+        return $model === null ? null : $this->toDomain($model);
     }
 
     public function save(Invoice $invoice): void

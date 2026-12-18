@@ -93,9 +93,17 @@ final class SendFailureAndRetryTest extends InvoiceFeatureTestCase
 
     public function testRejectsInvalidOptions(): void
     {
-        $this->artisan('invoices:retry-stuck-sending', ['--retry-after' => 'abc'])->assertExitCode(2);
+        $this->artisan('invoices:retry-stuck-sending', ['--retry-after' => 'abc'])
+            ->expectsOutputToContain('--retry-after and --limit must be positive integers.')
+            ->assertExitCode(2);
         $this->artisan('invoices:retry-stuck-sending', ['--retry-after' => 0])->assertExitCode(2);
         $this->artisan('invoices:retry-stuck-sending', ['--limit' => -1])->assertExitCode(2);
+        $this->artisan('invoices:retry-stuck-sending', ['--limit' => 0])->assertExitCode(2);
+    }
+
+    public function testTheSmallestValidOptionsAreAccepted(): void
+    {
+        $this->artisan('invoices:retry-stuck-sending', ['--retry-after' => 1, '--limit' => 1])->assertSuccessful();
     }
 
     public function testRunsEveryMinuteWithoutOverlapping(): void

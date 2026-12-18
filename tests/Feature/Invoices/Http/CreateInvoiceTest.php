@@ -269,6 +269,35 @@ final class CreateInvoiceTest extends InvoiceFeatureTestCase
         $this->assertDatabaseCount('invoices', 0);
     }
 
+    /**
+     * A key that is absent is different from a key set to null: only "required" catches it.
+     */
+    #[DataProvider('lineFields')]
+    public function testALineWithAFieldMissingEntirelyIsAFieldError(string $field): void
+    {
+        $line = ['name' => 'Widget', 'quantity' => 1, 'unit_price' => 100];
+        unset($line[$field]);
+
+        $this->postJson('/api/invoices', $this->payload(['product_lines' => [$line]]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(["product_lines.0.{$field}"]);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function lineFields(): iterable
+    {
+        yield 'name' => ['name'];
+        yield 'quantity' => ['quantity'];
+        yield 'unit_price' => ['unit_price'];
+    }
+
+    public function testAnEmptyLineIsAFieldErrorForEachField(): void
+    {
+        $this->postJson('/api/invoices', $this->payload(['product_lines' => [[]]]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['product_lines.0.name', 'product_lines.0.quantity', 'product_lines.0.unit_price']);
+    }
+
     public function testOneBadLineRejectsTheWholeInvoice(): void
     {
         $this->postJson('/api/invoices', $this->payload([
